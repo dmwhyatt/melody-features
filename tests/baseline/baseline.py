@@ -41,6 +41,19 @@ NONDETERMINISTIC = {
 RTOL = 1e-6
 ATOL = 1e-9
 
+# Columns that pick a beat-histogram bin by argmax. When two bins are equal
+# to within float noise, which one wins depends on summation order, which
+# differs between CPUs and BLAS builds, so the chosen bin (and anything derived
+# from it) can flip between platforms. The tolerance for these columns is
+# applied to the histogram itself: a differing value is accepted only when that
+# row's histogram has near-equal values among its top three bins.
+PULSE_COLUMNS = {
+    "timing.strongest_rhythmic_pulse",
+    "timing.second_strongest_rhythmic_pulse",
+    "timing.harmonicity_of_two_strongest_rhythmic_pulses",
+    "timing.strength_ratio_of_two_strongest_rhythmic_pulses",
+}
+
 
 def essen_sample() -> list[str]:
     import melody_features as mf
@@ -131,6 +144,35 @@ def save(data: dict) -> None:
         f.write(payload.encode("utf-8"))
 
 
+def _input_path(part: str, name: str) -> str:
+    if part == "fixtures":
+        return str(FIXTURE_DIR / name)
+    import melody_features as mf
+
+    return next(p for p in mf.get_corpus_files("essen") if Path(p).name == name)
+
+
+def _histogram_has_tie(part: str, name: str, standardized: bool) -> bool:
+    """Whether the row's beat histogram has near-equal values among its top three bins."""
+    from melody_features.core.representations import Melody
+    from melody_features.feature_definitions.timing import _precompute_beat_histogram_data
+    from melody_features.io.midi import import_midi
+
+    normal, std, *_ = _precompute_beat_histogram_data(Melody(import_midi(_input_path(part, name))))
+    top = sorted(std if standardized else normal, reverse=True)[:3]
+    return any(math.isclose(a, b, rel_tol=RTOL, abs_tol=ATOL) for a, b in zip(top, top[1:]))
+
+
+def _pulse_tie(part: str, name: str, col: str) -> bool:
+    base = col.removesuffix("_tempo_standardized")
+    if base not in PULSE_COLUMNS:
+        return False
+    try:
+        return _histogram_has_tie(part, name, standardized=base != col)
+    except Exception:
+        return False
+
+
 def _num(x):
     if isinstance(x, str) and x in {"NaN", "Infinity", "-Infinity"}:
         return float(x.replace("Infinity", "inf"))
@@ -174,7 +216,12 @@ def differences(old: dict, new: dict) -> list[str]:
         shared = [k for k in o_rows if k in n_rows]
         columns = sorted({c for k in shared for c in (*o_rows[k], *n_rows[k])})
         for col in columns:
-            changed = [k for k in shared if not _equal(o_rows[k].get(col, "<absent>"), n_rows[k].get(col, "<absent>"))]
+            changed = [
+                k
+                for k in shared
+                if not _equal(o_rows[k].get(col, "<absent>"), n_rows[k].get(col, "<absent>"))
+                and not _pulse_tie(part, k, col)
+            ]
             if changed:
                 k = changed[0]
                 old_v, new_v = o_rows[k].get(col, "<absent>"), n_rows[k].get(col, "<absent>")
