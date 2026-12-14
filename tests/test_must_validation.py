@@ -2,6 +2,7 @@
 
 import csv
 import json
+import math
 from pathlib import Path
 from typing import Dict, Hashable, List
 
@@ -104,6 +105,15 @@ def create_melody_from_file(file_path: str) -> Melody:
     return Melody(midi_data)
 
 
+def _close(expected: float, actual) -> bool:
+    """Within 1% of the reference; NaN only matches NaN (#34)."""
+    if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+        return False
+    if math.isnan(expected) or math.isnan(actual):
+        return math.isnan(expected) and math.isnan(actual)
+    return math.isclose(actual, expected, rel_tol=0.01, abs_tol=1e-10)
+
+
 def _distribution_failures(
     feature_name: str,
     expected: Dict[str, float],
@@ -120,12 +130,9 @@ def _distribution_failures(
         if key not in actual:
             continue
         actual_weight = actual[key]
-        tolerance = 1e-10 if expected_weight == 0.0 else abs(expected_weight) * 0.01
-        if abs(expected_weight - actual_weight) >= tolerance:
+        if not _close(expected_weight, actual_weight):
             failures.append(
-                f"{feature_name}[{key}]: expected {expected_weight}, "
-                f"got {actual_weight}, diff {abs(expected_weight - actual_weight):.6g}, "
-                f"tolerance {tolerance:.6g}"
+                f"{feature_name}[{key}]: expected {expected_weight}, got {actual_weight}"
             )
     return failures
 
@@ -184,12 +191,8 @@ def test_must_features_match_reference(midi_path: str, reference_data):
     for csv_name, func_name in MUST_FEATURE_MAPPING.items():
         expected = expected_row[csv_name]
         actual = scalar_features[func_name]
-        tolerance = 1e-10 if expected == 0.0 else abs(expected) * 0.01
-        if abs(expected - actual) >= tolerance:
-            failures.append(
-                f"{csv_name}: expected {expected}, got {actual}, "
-                f"diff {abs(expected - actual):.6g}, tolerance {tolerance:.6g}"
-            )
+        if not _close(expected, actual):
+            failures.append(f"{csv_name}: expected {expected}, got {actual}")
 
     assert not failures, "\n".join(failures)
 

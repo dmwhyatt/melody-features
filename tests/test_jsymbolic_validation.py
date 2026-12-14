@@ -4,8 +4,10 @@ These values were produced using the jSymbolic feature extraction tool for the
 first 5 melodies in the Essen Corpus.
 """
 
-import pytest
 import csv
+import math
+
+import pytest
 from melody_features.features import get_jsymbolic_features
 from melody_features.core.representations import Melody
 from melody_features.import_mid import import_midi
@@ -42,7 +44,8 @@ def load_reference_values():
         reader = csv.DictReader(f)
         for row in reader:
             path = row['Path']
-            reference_data[path] = {k: float(v) if v else 0.0 for k, v in row.items() if k != 'Path'}
+            # An empty cell is a missing reference value, not zero.
+            reference_data[path] = {k: float(v) for k, v in row.items() if k != 'Path' and v != ''}
 
     return reference_data
 
@@ -149,123 +152,59 @@ def test_all_csv_features_have_mappings():
     assert len(mapped_features) > 0, "No features are mapped for validation"
 
 
+REFERENCE_MELODIES = ["appenzel", "arabic01", "ashsham1", "belgium1", "brabant1"]
+
+# Comparisons that are known to fail, with the reason. The test fails if any
+# other comparison fails, and also if one of these starts to match, so the
+# list stays exact. Tolerance is 1% of the reference value.
+_DENSITY_VARIABILITY = "variability of note density differs on every reference file (#42)"
+KNOWN_DEVIATIONS = {
+    ("appenzel", "Mean_Pitch"): "71.0 expected, 71.76 computed (#42)",
+    ("brabant1", "Minor_Major_Melodic_Third_Ratio"): "NaN computed, jSymbolic gives 0.0 (#34)",
+    **{
+        (melody, feature): _DENSITY_VARIABILITY
+        for melody in REFERENCE_MELODIES
+        for feature in ("Note_Density_Variability", "Note_Density_per_Quarter_Note_Variability")
+    },
+}
+
+
+def _matches(expected, actual) -> bool:
+    if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+        return False  # histograms and other containers cannot match a scalar column
+    if math.isnan(actual) or math.isnan(expected):
+        return math.isnan(actual) and math.isnan(expected)
+    return math.isclose(actual, expected, rel_tol=0.01, abs_tol=1e-10)
+
+
 def test_all_mapped_features_match_csv_values():
-    """Test that all of the values match their CSV counterpart."""
+    """Every mapped feature matches jSymbolic, apart from the listed deviations."""
     reference_data = load_reference_values()
-    
-    # Test all melodies in the CSV
-    melody_files = [
-        "src/melody_features/corpora/essen_folksong_collection/appenzel.mid",
-        "src/melody_features/corpora/essen_folksong_collection/arabic01.mid", 
-        "src/melody_features/corpora/essen_folksong_collection/ashsham1.mid",
-        "src/melody_features/corpora/essen_folksong_collection/belgium1.mid",
-        "src/melody_features/corpora/essen_folksong_collection/brabant1.mid"
-    ]
-    
-    total_tests = 0
-    total_passed = 0
-    total_failed = 0
-    all_failures = []
-    
-    for melody_file in melody_files:
-        # Get the CSV path for this melody
-        csv_path = melody_file.replace("src/melody_features/", "")
-        
-        if csv_path not in reference_data:
-            print(f"Warning: No reference data found for {csv_path}")
-            continue
-            
-        print(f"\n=== Testing {csv_path} ===")
-        
-        # Create melody and get features
-        melody = create_melody_from_file(melody_file)
-        our_features = get_jsymbolic_features(melody)
+    failures = {}
+
+    for name in REFERENCE_MELODIES:
+        csv_path = f"corpora/essen_folksong_collection/{name}.mid"
+        assert csv_path in reference_data, f"No reference values for {csv_path}"
         reference_row = reference_data[csv_path]
-        
-        # Test each mapped feature for this melody
-        melody_tests = 0
-        melody_passed = 0
-        melody_failed = 0
-        
+        our_features = get_jsymbolic_features(create_melody_from_file(f"src/melody_features/{csv_path}"))
+
         for csv_name, our_name in FEATURE_MAPPING.items():
-            # Skip excluded features
             if csv_name in EXCLUDED_FEATURES:
                 continue
-                
-            if csv_name in reference_row and our_name in our_features:
-                melody_tests += 1
-                total_tests += 1
-                
-                expected = reference_row[csv_name]
-                actual = our_features[our_name]
+            assert csv_name in reference_row, f"{csv_name} missing from the reference CSV"
+            assert our_name in our_features, f"{our_name} not returned by get_jsymbolic_features"
+            expected, actual = reference_row[csv_name], our_features[our_name]
+            if not _matches(expected, actual):
+                failures[(name, csv_name)] = (expected, actual)
 
-                # Handle different data types
-                if isinstance(actual, dict):
-                    # For histogram features, just check if they exist
-                    melody_passed += 1
-                    total_passed += 1
-                else:
-                    # For numeric features, check with 1% tolerance
-                    if expected == 0.0:
-                        tolerance = 1e-10  # Very small tolerance for zero values
-                    else:
-                        tolerance = abs(expected) * 0.01
-
-                    if abs(expected - actual) >= tolerance:
-                        failure = {
-                            'melody': csv_path,
-                            'feature': csv_name,
-                            'our_name': our_name,
-                            'expected': expected,
-                            'actual': actual,
-                            'tolerance': tolerance,
-                            'difference': abs(expected - actual)
-                        }
-                        all_failures.append(failure)
-                        melody_failed += 1
-                        total_failed += 1
-                        
-                        print(f"    ✗ {csv_name}: expected {expected}, got {actual} (diff: {abs(expected - actual):.6f})")
-                    else:
-                        melody_passed += 1
-                        total_passed += 1
-        
-        print(f"  {melody_passed}/{melody_tests} passed")
-    
-    # Print summary
-    print(f"\n=== Overall Results ===")
-    print(f"Total tests: {total_tests}")
-    print(f"Passed: {total_passed}")
-    print(f"Failed: {total_failed}")
-    print(f"Success rate: {(total_passed/total_tests*100):.1f}%")
-    
-    # Show detailed failure analysis
-    if all_failures:
-        print(f"\n=== Failure Analysis ===")
-        
-        # Group failures by feature
-        feature_failures = {}
-        for failure in all_failures:
-            feature = failure['feature']
-            if feature not in feature_failures:
-                feature_failures[feature] = []
-            feature_failures[feature].append(failure)
-        
-        print(f"Features with failures ({len(feature_failures)}):")
-        for feature, failures in sorted(feature_failures.items()):
-            avg_diff = sum(f['difference'] for f in failures) / len(failures)
-            print(f"  {feature}: {len(failures)} failures, avg diff: {avg_diff:.6f}")
-        
-        # Show worst failures
-        worst_failures = sorted(all_failures, key=lambda x: x['difference'], reverse=True)[:5]
-        print(f"\nWorst failures:")
-        for failure in worst_failures:
-            print(f"  {failure['melody']} - {failure['feature']}: {failure['expected']} vs {failure['actual']} (diff: {failure['difference']:.6f})")
-    
-    # Assert minimum success rate
-    success_rate = (total_passed / total_tests * 100) if total_tests > 0 else 0
-    assert success_rate >= 95.0, f"Success rate too low: {success_rate:.1f}% (minimum 95%)"
-    assert total_passed > 0, "No features passed validation"
+    unexpected = {k: v for k, v in failures.items() if k not in KNOWN_DEVIATIONS}
+    resolved = sorted(set(KNOWN_DEVIATIONS) - set(failures))
+    message = []
+    for (name, feature), (expected, actual) in sorted(unexpected.items()):
+        message.append(f"{name} {feature}: expected {expected}, got {actual}")
+    for name, feature in resolved:
+        message.append(f"{name} {feature} now matches; remove it from KNOWN_DEVIATIONS")
+    assert not message, "\n".join(message)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,30 @@
 All notable changes to melody-features are recorded here. Earlier versions are
 described in the [GitHub release notes](https://github.com/dmwhyatt/melody-features/releases).
 
+## [Unreleased]
+
+### Changed
+
+- Python 3.10 or later is now required; 3.9 reached end of life in
+  October 2025. CI now tests Python 3.10–3.13 on Linux and 3.12 on macOS.
+
+### Testing
+
+- A stored baseline of every feature value from 1.3.4, for a fixed sample of
+  60 Essen melodies and a set of purpose-built MIDI test files. Any change to
+  a feature value now fails the tests until the baseline is deliberately
+  updated, and `tests/baseline/baseline.py report` lists what changed.
+- Each reproducible open bug is a test that is expected to fail
+  (`tests/test_known_issues.py`), so fixes are detected as they land.
+- The jSymbolic, MUST and MIDI Toolbox reference tests now fail on an
+  unexpected NaN, a missing reference value, or any deviation not listed
+  explicitly, instead of accepting a 95% pass rate (#34). This exposed one
+  further deviation: `Minor_Major_Melodic_Third_Ratio` is NaN for
+  `brabant1.mid` where jSymbolic gives 0.
+- Property-based tests with Hypothesis and hand-worked examples (#35).
+- Warnings are no longer suppressed globally in the test configuration, and
+  pull requests now build the documentation.
+
 ## [1.3.4] - 2026-11-18
 
 This release packages the code used to extract features for the accompanying

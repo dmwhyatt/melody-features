@@ -32,3 +32,6 @@ delete.sh
 # Sphinx
 docs/_build/
 docs/_autosummary/
+
+# Hypothesis example database
+.hypothesis/
