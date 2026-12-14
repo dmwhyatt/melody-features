@@ -49,6 +49,8 @@ def invoke_feature(
         kwargs["tempo"] = melody.tempo
     if "tempo_changes" in sig.parameters:
         kwargs["tempo_changes"] = getattr(melody, "tempo_changes", [(0.0, melody.tempo)])
+    if "total_duration" in sig.parameters:
+        kwargs["total_duration"] = getattr(melody, "total_duration", None)
     if "channels" in sig.parameters:
         kwargs["channels"] = getattr(melody, "channels", [1] * len(melody.pitches))
     if "ppqn" in sig.parameters:

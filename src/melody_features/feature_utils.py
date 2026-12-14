@@ -1,6 +1,9 @@
 """Shared helpers for feature definitions."""
 
+import math
+from bisect import bisect_right
 from collections import Counter
+from typing import Optional, Sequence
 
 import numpy as np
 
@@ -56,8 +59,73 @@ def relative_prevalence_top_two(values: list) -> float:
     return float(second_freq / first_freq)
 
 
-def _get_durations(starts: list[float], ends: list[float], tempo: float = 120.0) -> list[float]:
-    """Safely calculate durations from start and end times, converted to quarter notes.
+TempoChanges = Optional[Sequence[tuple[float, float]]]
+
+
+def tempo_segments(tempo: float = 120.0, tempo_changes: TempoChanges = None) -> list[tuple[float, float]]:
+    """The tempo map as sorted ``(time_in_seconds, bpm)`` segments starting at 0.
+
+    Without ``tempo_changes`` the single ``tempo`` applies throughout. The first
+    tempo also applies before the first change, as in
+    :func:`~melody_features.core.representations.seconds_to_quarter_notes`.
+    Changes at the same time keep the last one, and a change to the tempo
+    already in force is dropped, so a file that restates its tempo counts as
+    having one tempo.
+    """
+    if not tempo_changes:
+        return [(0.0, float(tempo))]
+    changes = sorted((float(t), float(bpm)) for t, bpm in tempo_changes)
+    if changes[0][0] > 0.0:
+        changes.insert(0, (0.0, changes[0][1]))
+    segments: list[tuple[float, float]] = []
+    for time, bpm in changes:
+        if segments and segments[-1][0] == time:
+            segments[-1] = (time, bpm)
+            if len(segments) > 1 and segments[-2][1] == bpm:
+                segments.pop()
+        elif not segments or segments[-1][1] != bpm:
+            segments.append((time, bpm))
+    return segments
+
+
+def quarter_note_positions(
+    times: Sequence[float], tempo: float = 120.0, tempo_changes: TempoChanges = None
+) -> list[float]:
+    """Times in seconds as quarter notes from 0, following the tempo map (#36).
+
+    This is the conversion that :attr:`Melody.beat_starts` and
+    :attr:`Melody.beat_ends` store, for features that take seconds.
+    """
+    from .core.representations import seconds_to_quarter_notes
+
+    segments = tempo_segments(tempo, tempo_changes)
+    if len(segments) == 1:
+        quarters_per_second = segments[0][1] / 60.0
+        return [float(t) * quarters_per_second for t in times]
+    return seconds_to_quarter_notes(list(times), segments)
+
+
+def quarter_note_ticks(
+    times: Sequence[float],
+    tempo: float = 120.0,
+    ppqn: int = 480,
+    tempo_changes: TempoChanges = None,
+) -> list[int]:
+    """Times in seconds as MIDI ticks (``ppqn`` per quarter note) under the tempo map."""
+    segments = tempo_segments(tempo, tempo_changes)
+    if len(segments) == 1:
+        seconds_per_tick = (60.0 / segments[0][1]) / float(ppqn)
+        return [int(round(float(t) / seconds_per_tick)) for t in times]
+    return [int(round(q * ppqn)) for q in quarter_note_positions(times, tempo, segments)]
+
+
+def _get_durations(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    tempo_changes: TempoChanges = None,
+) -> list[float]:
+    """Note durations in quarter notes, following the tempo map (#36).
 
     Parameters
     ----------
@@ -66,7 +134,11 @@ def _get_durations(starts: list[float], ends: list[float], tempo: float = 120.0)
     ends : list[float]
         List of note end times (in seconds)
     tempo : float
-        Tempo in BPM (beats per minute), default 120.0
+        Tempo in BPM, used when ``tempo_changes`` is not given. Default 120.0
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` pairs. A note that lies within one tempo
+        segment is converted with that segment's tempo; a note that spans a
+        change is measured between its quarter-note positions.
 
     Returns
     -------
@@ -76,8 +148,21 @@ def _get_durations(starts: list[float], ends: list[float], tempo: float = 120.0)
     if not starts or not ends or len(starts) != len(ends):
         return []
     try:
-        durations_seconds = [float(end - start) for start, end in zip(starts, ends)]
-        durations_quarter_notes = [duration * (tempo / 60.0) for duration in durations_seconds]
-        return durations_quarter_notes
+        segments = tempo_segments(tempo, tempo_changes)
+        if len(segments) == 1:
+            bpm = segments[0][1]
+            return [float(end - start) * (bpm / 60.0) for start, end in zip(starts, ends)]
+        change_times = [t for t, _ in segments]
+        beat_starts = quarter_note_positions(starts, tempo, segments)
+        beat_ends = quarter_note_positions(ends, tempo, segments)
+        durations = []
+        for start, end, beat_start, beat_end in zip(starts, ends, beat_starts, beat_ends):
+            segment = max(bisect_right(change_times, float(start)) - 1, 0)
+            next_change = change_times[segment + 1] if segment + 1 < len(segments) else math.inf
+            if float(end) <= next_change:
+                durations.append(float(end - start) * (segments[segment][1] / 60.0))
+            else:
+                durations.append(beat_end - beat_start)
+        return durations
     except (TypeError, ValueError):
         return []

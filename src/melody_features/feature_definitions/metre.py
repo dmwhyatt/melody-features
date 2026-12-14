@@ -4,7 +4,10 @@ import numpy as np
 
 from ..feature_decorators import jsymbolic, metre, midi_toolbox, novel, rhythm, simile
 from ..algorithms.meter_estimation import (
+    _beat_onsets_and_durations,
+    _onset_mod_meter,
     duration_accent as _duration_accent,
+    estimate_meter as _estimate_meter,
     melodic_accent as _melodic_accent,
     metric_hierarchy as _metric_hierarchy,
 )
@@ -151,72 +154,91 @@ def number_of_unique_time_signatures(melody: Melody) -> int:
     """
     return len({(numerator, denominator) for _, numerator, denominator in melody.time_signatures})
 
+def _grid_level(k: int, meter_length: int) -> int:
+    """Metric hierarchy of the ``k``-th 32nd-note grid point after a downbeat.
+
+    The same levels as ``metrichierarchy.m``: 5 on the downbeat, 4 on a beat,
+    3 on an eighth, 2 on a sixteenth, 1 on a thirty-second.
+    """
+    return (
+        1
+        + (k % 2 == 0)
+        + (k % 4 == 0)
+        + (k % 8 == 0)
+        + (k % (8 * meter_length) == 0)
+    )
+
+
 @novel
 @rhythm
 @metre
 def syncopation(melody: Melody) -> float:
     """
     Calculate the mean `syncopation` value based on the Longuet-Higgins and Lee (1984) model.
-    This `syncopation` model assigns metrical weights to each
-    note position based on its position in the metric hierarchy. Syncopation occurs when
-    a rest or tied note is preceded by a sounded note of lower metrical weight. The 
-    `syncopation` value is the difference between the rest weight and the preceding note weight.
-    
+
+    Each metrical position has a weight: 0 on the downbeat, -1 on a beat, -2
+    on an eighth, -3 on a sixteenth and -4 on a thirty-second, taken from
+    :func:`metric_hierarchy` (weight = hierarchy - 5). A syncopation is a
+    sounded note followed, before the next onset, by a rest or by the note's
+    own continuation (a tied note) on a position with a higher weight than the
+    note's. Its value is that weight minus the note's weight, using the
+    strongest such position. For the last note, the positions it sounds
+    through count.
+
     Parameters
     ----------
     melody : Melody
         The melody to analyze
-        
+
     Returns
     -------
     float
         The mean syncopation value across all syncopation events (0.0 if no syncopation)
-        
+
     Citation
     --------
     Longuet-Higgins & Lee (1984)
     """
-    if not melody.starts or len(melody.starts) < 2:
+    n_notes = len(melody.starts)
+    if n_notes < 2:
         return 0.0
 
-    hierarchy_values = _metric_hierarchy(
-        melody.starts,
-        melody.ends,
-        tempo=melody.tempo,
-        pitches=melody.pitches,
-        tempo_changes=melody.tempo_changes,
+    timing = dict(
+        tempo=melody.tempo, pitches=melody.pitches, tempo_changes=melody.tempo_changes
+    )
+    hierarchy_values = _metric_hierarchy(melody.starts, melody.ends, **timing)
+    if not hierarchy_values or len(hierarchy_values) != n_notes:
+        return 0.0
+
+    # Each onset's position within the bar, in quarter notes, as
+    # `metric_hierarchy` places it, and the meter it uses.
+    positions = _onset_mod_meter(melody.starts, melody.ends, **timing)
+    meter_length = int(_estimate_meter(melody.starts, melody.ends, use_optimal=False, **timing))
+    onsets, durations, _ = _beat_onsets_and_durations(
+        melody.starts, melody.ends, tempo=melody.tempo, tempo_changes=melody.tempo_changes
     )
 
-    if not hierarchy_values or len(hierarchy_values) != len(melody.starts):
-        return 0.0
-
-    # Hierarchy 5 (downbeat/measure start) -> weight 0 (strongest)
-    # Hierarchy 4 (beat) -> weight -1
-    # Hierarchy 3 (half-beat) -> weight -2
-    # Hierarchy 2 (quarter-beat) -> weight -3
-    # Hierarchy 1 (weakest offbeat) -> weight -4
-    weights = [5 - h for h in hierarchy_values]
-
     syncopation_values = []
-
-    for i in range(len(melody.starts) - 1):
-        current_note_end = melody.ends[i]
-        next_note_start = melody.starts[i + 1]
-
-        gap_duration = next_note_start - current_note_end
-
-        if gap_duration > 0.001:
-            rest_weight = weights[i + 1]
-            preceding_note_weight = weights[i]
-
-            syncopation_value = rest_weight - preceding_note_weight
-
-            if syncopation_value > 0:
-                syncopation_values.append(syncopation_value)
+    for i in range(n_notes):
+        if i + 1 < n_notes:
+            span = float(onsets[i + 1] - onsets[i])
+        else:
+            span = float(durations[i])
+        start = float(positions[i])
+        # 32nd-note grid points strictly after the onset and before the next one.
+        first = int(np.floor(start * 8 + 1e-6)) + 1
+        last = int(np.ceil((start + span) * 8 - 1e-6)) - 1
+        if last < first:
+            continue
+        strongest = max(_grid_level(k, meter_length) for k in range(first, last + 1))
+        # Weights are hierarchy - 5, so their difference is the hierarchy difference.
+        syncopation_value = strongest - hierarchy_values[i]
+        if syncopation_value > 0:
+            syncopation_values.append(syncopation_value)
 
     if not syncopation_values:
         return 0.0
-    
+
     return float(np.mean(syncopation_values))
 
 @simile
@@ -236,35 +258,34 @@ def syncopicity(melody: Melody) -> float:
     An event is considered syncopated at a given level if:
     1) It does not fall on a grid point of this level
     2) It falls on a grid point of the next lower level
-    3) Its IOI extends beyond the lower level time unit (or it's the last note)
-    
+    3) It lasts beyond the next lower level's time unit: its inter-onset
+       interval does, or for the last note, its sounding duration (#38)
+
+    Positions are measured in quarter notes under the tempo map (#36), from
+    time 0 (an anacrusis is not taken into account).
+
     Parameters
     ----------
     melody : Melody
         The melody to analyze
-        
+
     Returns
     -------
     float
         Sum of per-level syncopation proportions across tested levels (half-bar,
         beat, and first subdivision). Each level contributes
         `syncopation_count / number_of_notes`, so this is not a raw event count.
-    
+
     Note
     ----
-    Grid durations are derived from the melody's initial meter and tempo and
-    therefore assume constant meter/tempo over the analyzed passage.
+    Grid durations are derived from the melody's initial meter and therefore
+    assume a constant meter over the analyzed passage.
     """
     if not melody.starts or len(melody.starts) < 2:
         return 0.0
 
     numerator, denominator = melody.meter
-    tempo = melody.tempo
-
-    quarter_note_duration = 60.0 / tempo
-
-    beat_duration = (4.0 / denominator) * quarter_note_duration
-
+    beat_duration = 4.0 / denominator  # quarter notes
     measure_duration = numerator * beat_duration
 
     levels = [
@@ -274,41 +295,35 @@ def syncopicity(melody: Melody) -> float:
         beat_duration / 4.0      # Second subdivision
     ]
 
-    n_notes = len(melody.starts)
+    starts = melody.beat_starts
+    ends = melody.beat_ends
+    n_notes = len(starts)
+    # How long each note lasts before the next onset; the last note has no
+    # next onset, so its own duration is used.
+    spans = [starts[i + 1] - starts[i] for i in range(n_notes - 1)]
+    spans.append(ends[-1] - starts[-1])
+
+    # 0.01 s at 120 BPM, the tolerance this feature has always used.
+    tolerance = 0.02
     total_syncopicity = 0.0
-
-    iois = []
-    for i in range(n_notes - 1):
-        iois.append(melody.starts[i + 1] - melody.starts[i])
-    iois.append(0)
-
     for level_idx in range(len(levels) - 1):
         level_duration = levels[level_idx]
         next_lower_duration = levels[level_idx + 1]
 
         syncopation_count = 0
-        tolerance = 0.01
-
-        for note_idx, start_time in enumerate(melody.starts):
-            position_in_level = start_time % level_duration
-            on_current_grid = position_in_level < tolerance or position_in_level > (level_duration - tolerance)
-
-            if on_current_grid:
+        for note_idx, start in enumerate(starts):
+            position_in_level = start % level_duration
+            if position_in_level < tolerance or position_in_level > (level_duration - tolerance):
                 continue
 
-            position_in_lower = start_time % next_lower_duration
+            position_in_lower = start % next_lower_duration
             on_lower_grid = position_in_lower < tolerance or position_in_lower > (next_lower_duration - tolerance)
-
             if not on_lower_grid:
                 continue
 
-            is_last_note = note_idx == n_notes - 1
-            ioi_extends = iois[note_idx] > (next_lower_duration + tolerance)
-            
-            if is_last_note or ioi_extends:
+            if spans[note_idx] > (next_lower_duration + tolerance):
                 syncopation_count += 1
 
-        level_syncopicity = syncopation_count / n_notes if n_notes > 0 else 0.0
-        total_syncopicity += level_syncopicity
+        total_syncopicity += syncopation_count / n_notes
 
     return float(total_syncopicity)

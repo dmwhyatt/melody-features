@@ -73,3 +73,49 @@ def test_syncopicity_returns_sum_of_level_proportions():
     assert value >= 0.0
     # Three tested levels each contribute count / n_notes.
     assert value <= 3.0
+
+
+# --- #28: syncopation weights, rests and tied notes --------------------------
+
+from melody_features.core.representations import Melody as _Melody
+
+
+def _quarters(onsets, offsets, pitches=None):
+    """A melody given in quarter notes at 60 BPM."""
+    pitches = pitches or [60 + i for i in range(len(onsets))]
+    return _Melody.from_notes(pitches, list(onsets), list(offsets), tempo=60)
+
+
+def test_syncopation_rest_on_a_weaker_position_is_not_syncopated():
+    # Downbeat, rest on the following sixteenth, then an eighth: weak rests only.
+    from melody_features.features import syncopation
+
+    melody = _quarters([0, 0.5], [0.25, 0.75])
+    assert syncopation(melody) == 0.0
+
+
+def test_syncopation_note_tied_over_a_stronger_beat():
+    # An off-beat eighth (hierarchy 3) held through beat 2 (hierarchy 4).
+    from melody_features.features import metric_hierarchy, syncopation
+
+    melody = _quarters([0, 0.5, 1.5, 2.0], [0.5, 1.5, 2.0, 3.0])
+    assert metric_hierarchy(melody)[:3] == [5, 3, 3]
+    assert syncopation(melody) == 1.0
+
+
+def test_syncopation_rest_on_a_stronger_beat():
+    # An off-beat eighth followed by a rest over beat 2.
+    from melody_features.features import syncopation
+
+    melody = _quarters([0, 0.5, 1.5, 2.0], [0.5, 1.0, 2.0, 3.0])
+    assert syncopation(melody) == 1.0
+
+
+def test_syncopicity_counts_a_long_final_note_off_the_grid():
+    from melody_features.features import syncopicity
+
+    on_beat = _quarters([0, 1, 2, 3], [1, 2, 3, 4])
+    assert syncopicity(on_beat) == 0.0
+    # The last note starts on beat 2 and is held for a half note.
+    held = _quarters([0, 1], [1, 3])
+    assert syncopicity(held) > 0.0
