@@ -55,6 +55,21 @@ PULSE_COLUMNS = {
     "timing.harmonicity_of_two_strongest_rhythmic_pulses",
     "timing.strength_ratio_of_two_strongest_rhythmic_pulses",
 }
+# Every value read from the beat histogram. A melody with fewer than two
+# notes has no inter-onset structure, so its histogram is rounding noise
+# normalised by a near-zero total and every one of these differs by platform
+# (one_note.mid on macOS). Such rows are listed, not compared; P4a makes them
+# NaN.
+BEAT_HISTOGRAM_COLUMNS = PULSE_COLUMNS | {
+    "timing.combined_strength_of_two_strongest_rhythmic_pulses",
+    "timing.number_of_moderate_rhythmic_pulses",
+    "timing.number_of_relatively_strong_rhythmic_pulses",
+    "timing.number_of_strong_rhythmic_pulses",
+    "timing.polyrhythms",
+    "timing.rhythmic_variability",
+    "timing.strength_of_second_strongest_rhythmic_pulse",
+    "timing.strength_of_strongest_rhythmic_pulse",
+}
 # Sign of the summed interpolation-contour gradients.
 SIGN_OF_SUM_COLUMNS = {"contour.interpolation_contour_global_direction"}
 # Equal-width histogram (``histogram_bins``) of the 24 key correlations.
@@ -209,6 +224,8 @@ def _ambiguous(part: str, name: str, col: str) -> bool:
         if col in KEY_CORRELATION_HISTOGRAM_COLUMNS:
             return _value_on_bin_edge(part, name)
         base = col.removesuffix("_tempo_standardized")
+        if base in BEAT_HISTOGRAM_COLUMNS and len(_melody(part, name).pitches) < 2:
+            return True
         if base in PULSE_COLUMNS:
             return _histogram_has_tie(part, name, standardized=base != col)
     except Exception:
