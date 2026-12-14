@@ -4,7 +4,7 @@ Installation
 Requirements
 ------------
 
-* Python 3.9 or later
+* Python 3.10 or later
 * A working install of package dependencies (see ``pyproject.toml`` /
   ``requirements.txt``)
 
@@ -38,7 +38,7 @@ For running tests and building documentation:
 
 .. code-block:: bash
 
-   pip install -e .
+   pip install -e ".[dev]"
    pip install -r requirements.txt
    pip install -r docs/requirements.txt
 

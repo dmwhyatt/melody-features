@@ -3,6 +3,7 @@
 import csv
 import json
 import math
+import numbers
 from pathlib import Path
 from typing import Dict, Hashable, List
 
@@ -107,7 +108,7 @@ def create_melody_from_file(file_path: str) -> Melody:
 
 def _close(expected: float, actual) -> bool:
     """Within 1% of the reference; NaN only matches NaN (#34)."""
-    if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+    if isinstance(actual, bool) or not isinstance(actual, numbers.Real):
         return False
     if math.isnan(expected) or math.isnan(actual):
         return math.isnan(expected) and math.isnan(actual)
