@@ -421,6 +421,7 @@ from .pipeline.processing import (
     _build_headers,
     _melody_args,
     _process_melodies,
+    _resolve_n_jobs,
     process_melody,
 )
 from .pipeline.timing import TIMING_STAT_CATEGORIES, _init_timing_stats
@@ -1114,6 +1115,8 @@ def get_all_features(
 
     config = _setup_default_config(config)
     _validate_config(config)
+    # Check n_jobs before loading and IDyOM, which can take minutes.
+    _resolve_n_jobs(n_jobs, 1)
 
     logger.info("Starting feature extraction job...")
 
@@ -1294,7 +1297,7 @@ def _warn_future_rows(input, records, one_row_per_input: bool, n_failed: int = 0
         return
     skipped = sum(1 for r in records if r.melody_num is None) + n_failed
     reordered = isinstance(input, list) and [r.melody_id for r in records] != [
-        str(p) if isinstance(p, os.PathLike) else p for p in input
+        str(p) for p in input
     ] and not _is_melody_list_input(input)
     if skipped or reordered:
         what = []

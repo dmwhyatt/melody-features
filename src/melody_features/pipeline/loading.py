@@ -117,17 +117,23 @@ def _load_all_records(
                 logger.warning("Skipping detected polyphonic melody: %s", melody.id or "Unknown")
                 loaded.append((melody.id or f"melody_{position}", STATUS_POLYPHONIC, None))
 
-        # Melodies without an ID are named by their position among the
-        # retained melodies, as in 1.3.4.
+        # Melodies without an ID are named by their position: with
+        # `keep_input_order`, their position among all inputs, so that kept
+        # and skipped melodies cannot share a name (#22); otherwise their
+        # position among the retained melodies, as in 1.3.4.
         retained = 0
         for i, (melody_id, status, data) in enumerate(loaded):
             if status == STATUS_OK:
                 retained += 1
                 if not data.get("ID"):
-                    data["ID"] = f"melody_{retained}"
+                    data["ID"] = f"melody_{i + 1 if keep_input_order else retained}"
                 loaded[i] = (data["ID"], status, data)
 
-    elif isinstance(input, (str, os.PathLike)) and str(input).endswith(".json"):
+    elif (
+        isinstance(input, (str, os.PathLike))
+        and str(input).endswith(".json")
+        and not os.path.isdir(input)
+    ):
         with open(input, encoding="utf-8") as f:
             all_data = json.load(f)
 
@@ -135,7 +141,9 @@ def _load_all_records(
             if not melody_data:
                 loaded.append((f"melody_{position}", STATUS_LOAD_FAILED, None))
                 continue
-            melody_id = melody_data.get("ID", f"melody_{position}")
+            melody_id = melody_data.get("ID") or f"melody_{position}"
+            # The ID is written into the data so feature extraction can name the row.
+            melody_data = dict(melody_data, ID=melody_id)
             if _check_is_monophonic(Melody(melody_data)):
                 loaded.append((melody_id, STATUS_OK, melody_data))
             else:
