@@ -188,10 +188,12 @@ def corpus_fingerprint(directory: Union[str, os.PathLike]) -> str:
 
     Any added, removed, renamed or edited file changes it (#19).
     """
-    directory = Path(directory)
+    # Resolve both sides: file discovery returns resolved paths, and on macOS
+    # the temporary directory (/var/...) is a link to /private/var/...
+    directory = Path(directory).resolve()
     digest = hashlib.sha256()
     for path in natsorted(list_midi_files(directory)):
-        path = Path(path)
+        path = Path(path).resolve()
         digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())

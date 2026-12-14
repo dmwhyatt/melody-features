@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 from melody_features.algorithms.fantastic import (
+    _interpolation_gradients,
     fantastic_melody_summary,
     fantastic_phrase_summary,
 )
@@ -149,6 +150,13 @@ def test_phrase_summary_matches_fantastic(row):
         if not math.isnan(coefficient):
             assert _same(coefficient, ours["polynomial_contour_coefficients"][i]), f"poly.coeff{i + 1}"
     mismatches = {k: (v, ours[k]) for k, v in expected.items() if not _same(v, ours[k])}
+    # The global direction is the sign of a sum of gradients. Where the exact
+    # sum is 0, R's sum (in long double, which is plain double on Apple
+    # silicon) leaves a rounding residue whose sign depends on the platform.
+    if "interpolation_contour_global_direction" in mismatches:
+        gradients = _interpolation_gradients(phrase["onset"].values, phrase["pitch"].values)
+        if abs(math.fsum(gradients)) <= ATOL:
+            del mismatches["interpolation_contour_global_direction"]
     assert not mismatches
 
 
