@@ -158,7 +158,8 @@ cd docs && make dirhtml
 ### Running Tests
 
 ```bash
-# Simply run pytest
+# Install the package with its test dependencies (pytest, Hypothesis), then run pytest
+pip install -e ".[dev]"
 pytest
 
 # or with Python, run all tests

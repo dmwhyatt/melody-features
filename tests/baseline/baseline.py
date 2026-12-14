@@ -35,7 +35,7 @@ ESSEN_SEED = 20261214
 # Columns whose values are not reproducible between runs. Listed here rather
 # than compared, with the issue that tracks each one.
 NONDETERMINISTIC = {
-    "expectation_features.temperley_likelihood",  # random.choices, #38
+    "expectation.temperley_likelihood",  # random.choices, #38
 }
 
 RTOL = 1e-6
@@ -239,6 +239,31 @@ def _equal(a, b) -> bool:
     return a == b
 
 
+def _histogram_labels_close(a, b) -> bool:
+    """Whether two histograms have the same counts in order and labels within rounding.
+
+    The labels are bin edges printed with two decimals. An edge that sits on a
+    rounding boundary can print differently on another platform although the
+    histogram is the same, so labels are compared as numbers to within one
+    printed step and counts are compared in order.
+    """
+    if not (isinstance(a, dict) and isinstance(b, dict)) or len(a) != len(b):
+        return False
+    try:
+        labels = [(float(x), float(y)) for x, y in zip(a, b)]
+    except (TypeError, ValueError):
+        return False
+    return all(abs(x - y) <= 0.011 for x, y in labels) and _equal(list(a.values()), list(b.values()))
+
+
+def _column_equal(col: str, a, b) -> bool:
+    if _equal(a, b):
+        return True
+    if col in KEY_CORRELATION_HISTOGRAM_COLUMNS:
+        return _histogram_labels_close(a, b)
+    return False
+
+
 def differences(old: dict, new: dict) -> list[str]:
     """Human-readable differences between two baselines, one line each."""
     lines = []
@@ -262,7 +287,7 @@ def differences(old: dict, new: dict) -> list[str]:
             changed = [
                 k
                 for k in shared
-                if not _equal(o_rows[k].get(col, "<absent>"), n_rows[k].get(col, "<absent>"))
+                if not _column_equal(col, o_rows[k].get(col, "<absent>"), n_rows[k].get(col, "<absent>"))
                 and not _ambiguous(part, k, col)
             ]
             if changed:
