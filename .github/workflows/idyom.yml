@@ -17,6 +17,8 @@ on:
       - "src/melody_features/install_idyom.sh"
       - "src/melody_features/idyom/**"
       - "src/melody_features/idyom_interface.py"
+      - "src/melody_features/pipeline/**"
+      - "src/melody_features/features.py"
       - "tests/test_idyom*.py"
       - ".github/workflows/idyom.yml"
 

@@ -14,8 +14,11 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 
 - melsim: every call now goes through one fixed R script
   (`melsim_wrapper/melsim_batch.R`) that reads file paths, note lists and
-  measure names from a JSON file, so any valid file name works, including
-  ones with quotes, backslashes, newlines or non-ASCII characters (#32).
+  measure names from a JSON file, so any UTF-8 file name works, including
+  ones with quotes, backslashes, newlines or non-ASCII characters (#32). A
+  file name that is not valid UTF-8 raises a ValueError. The R packages now
+  include jsonlite, and `install_dependencies()` raises if a package is
+  still missing afterwards.
 - melsim: a missing or unreadable file, an unknown measure or an undefined
   score in a batch no longer discards the other scores. Each comparison gets
   its own result in order; failed ones are left out of the result dict and

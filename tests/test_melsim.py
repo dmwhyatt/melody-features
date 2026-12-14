@@ -40,7 +40,7 @@ class TestMelsimDependencies:
     def test_check_r_packages_installed_all_present(self, mock_subprocess):
         """Test R package checking when all packages are installed."""
         # Mock R script returning empty (no missing packages)
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='[]')
+        mock_subprocess.return_value = MagicMock(returncode=0, stdout='')
         check_r_packages_installed(install_missing=False)
 
         mock_subprocess.assert_called_once()
@@ -51,7 +51,7 @@ class TestMelsimDependencies:
     @patch('subprocess.run')
     def test_check_r_packages_installed_missing_packages(self, mock_subprocess):
         """Test R package checking when packages are missing."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='["melsim", "tibble"]')
+        mock_subprocess.return_value = MagicMock(returncode=0, stdout='melsim\ntibble\n')
 
         with pytest.raises(ImportError, match="Packages.*are required but not installed"):
             check_r_packages_installed(install_missing=False)
@@ -524,3 +524,38 @@ class TestMelsimFileHandling:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize(
+    "environ, expected",
+    [
+        ({"LANG": "en_US.UTF-8"}, None),
+        ({"LANG": "en_US.utf8"}, None),
+        ({"LC_CTYPE": "de_DE.UTF-8", "LANG": "C"}, None),
+        ({"LC_ALL": "C", "LANG": "en_US.UTF-8"}, "set"),
+        ({}, "set"),
+    ],
+)
+def test_utf8_environment_uses_the_effective_locale(environ, expected):
+    env = melsim_module._utf8_environment(environ)
+    if expected is None:
+        assert env == environ
+    else:
+        assert melsim_module._UTF8_LOCALE.search(env["LC_ALL"])
+
+
+def test_missing_r_packages_reads_one_name_per_line():
+    result = MagicMock(stdout="jsonlite\nmelsim\n")
+    with patch.object(melsim_module.subprocess, "run", return_value=result):
+        assert melsim_module._missing_r_packages(["jsonlite", "melsim", "dtw"]) == [
+            "jsonlite",
+            "melsim",
+        ]
+    with patch.object(melsim_module.subprocess, "run", return_value=MagicMock(stdout="")):
+        assert melsim_module._missing_r_packages(["dtw"]) == []
+
+
+def test_non_utf8_file_name_raises_a_clear_error():
+    melodies = [{"path": "caf\udce9.mid"}]
+    with pytest.raises(ValueError, match="valid UTF-8"):
+        melsim_module._run_melsim(melodies, [{"i1": 0, "i2": 0, "method": "opti3"}])

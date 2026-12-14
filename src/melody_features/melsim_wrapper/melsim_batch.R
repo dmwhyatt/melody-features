@@ -124,7 +124,9 @@ compare <- function(comp) {
         result <- melsim(melodies[[i1]], melodies[[i2]], sim_measures = measure,
                          verbose = FALSE, with_progress = FALSE)
         score <- extract_score(result, method)
-        if (!is.numeric(score) || length(score) != 1) {
+        if (length(score) == 1 && is.atomic(score) && is.na(score)) {
+            entry("undefined", error = "melsim returned NA")
+        } else if (!is.numeric(score) || length(score) != 1) {
             entry("failed", error = sprintf("melsim returned a non-numeric score: %s",
                                             paste(format(score), collapse = " ")))
         } else if (!is.finite(score)) {

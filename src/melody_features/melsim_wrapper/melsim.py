@@ -94,7 +94,9 @@ import json
 import logging
 import math
 import os
+import re
 import subprocess
+import sys
 import tempfile
 from itertools import combinations
 from numbers import Real
@@ -129,6 +131,7 @@ r_cran_packages = [
     "dtw",
     "ggplot2",
     "cba",
+    "jsonlite",
 ]
 r_github_packages = ["melsim"]
 github_repos = {
@@ -142,7 +145,7 @@ github_repos = {
 _R_MISSING_PACKAGES = """
 packages <- commandArgs(trailingOnly = TRUE)
 missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
-cat(jsonlite::toJSON(as.character(missing)))
+cat(missing, sep = "\n")
 """
 
 _R_INSTALL_CRAN = """
@@ -175,8 +178,7 @@ def _missing_r_packages(packages: Sequence[str]) -> List[str]:
         check=True,
         stdin=subprocess.DEVNULL,
     )
-    output = result.stdout.strip()
-    return json.loads(output) if output else []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
 def check_r_packages_installed(install_missing: bool = False, n_retries: int = 3):
@@ -260,6 +262,10 @@ def install_dependencies():
     else:
         logger.info("Skipping install: All GitHub packages are already installed.")
 
+    # install.packages only warns when a package fails, so check again.
+    still_missing = _missing_r_packages(r_cran_packages + r_github_packages)
+    if still_missing:
+        raise RuntimeError(f"These R packages could not be installed: {still_missing}")
     logger.info("All dependencies are installed and up to date.")
 
 
@@ -415,6 +421,25 @@ def _validate_response(entry: Any, position: int) -> Dict[str, Any]:
     raise MelsimError(f"R response entry {position} has an unknown status: {status!r}")
 
 
+_UTF8_LOCALE = re.compile(r"utf-?8", re.IGNORECASE)
+
+
+def _utf8_environment(environ) -> Dict[str, str]:
+    """Return a copy of ``environ`` in which R's character locale is UTF-8.
+
+    Paths reach R as UTF-8 text, and R needs a UTF-8 locale to open them.
+    The effective locale is LC_ALL if set, else LC_CTYPE, else LANG. When it
+    is not UTF-8, LC_ALL is set to a UTF-8 locale that exists on the host:
+    ``en_US.UTF-8`` on macOS, where ``C.UTF-8`` is missing on older
+    releases, and ``C.UTF-8`` elsewhere.
+    """
+    env = dict(environ)
+    effective = env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or ""
+    if not _UTF8_LOCALE.search(effective):
+        env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    return env
+
+
 def _run_melsim(
     melodies: List[Dict[str, Any]],
     comparisons: List[Dict[str, Any]],
@@ -432,14 +457,21 @@ def _run_melsim(
     with tempfile.TemporaryDirectory(prefix="melsim_") as tmp:
         request_path = Path(tmp) / "request.json"
         response_path = Path(tmp) / "response.json"
-        request_path.write_text(
-            json.dumps({"melodies": melodies, "comparisons": comparisons}, allow_nan=False),
-            encoding="utf-8",
-        )
-        env = dict(os.environ)
-        # Paths reach R as UTF-8 text; R needs a UTF-8 locale to open them.
-        if "UTF-8" not in env.get("LC_ALL", "") + env.get("LC_CTYPE", "") + env.get("LANG", ""):
-            env["LC_ALL"] = "C.UTF-8"
+        try:
+            request_path.write_text(
+                json.dumps(
+                    {"melodies": melodies, "comparisons": comparisons},
+                    allow_nan=False,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except UnicodeEncodeError as e:
+            raise ValueError(
+                "melsim needs file names that are valid UTF-8; this one is not: "
+                f"{e.object[max(e.start - 40, 0):e.end + 40]!r}"
+            ) from None
+        env = _utf8_environment(os.environ)
         try:
             subprocess.run(
                 ["Rscript", "--vanilla", str(_BATCH_SCRIPT), str(request_path), str(response_path)],
