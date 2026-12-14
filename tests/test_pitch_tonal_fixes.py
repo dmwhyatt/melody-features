@@ -219,11 +219,19 @@ def test_file_key_matches_inferred_spelling_for_scalar_features():
 # --- #38 Temperley likelihood ---------------------------------------------------
 
 
-def test_temperley_likelihood_is_deterministic_and_finite():
-    pitches = [60, 62, 64, 65, 67, 69, 71, 72] * 40
+def test_temperley_likelihood_is_deterministic():
+    pitches = [60, 62, 64, 65, 67, 69, 71, 72]
     values = {F.temperley_likelihood(pitches) for _ in range(3)}
     assert len(values) == 1
     (value,) = values
+    assert 0 < value < 1
+    assert F.temperley_likelihood(pitches, log=True) == pytest.approx(math.log(value))
+
+
+def test_temperley_log_likelihood_does_not_underflow():
+    pitches = [60, 62, 64, 65, 67, 69, 71, 72] * 40
+    assert F.temperley_likelihood(pitches) == 0.0
+    value = F.temperley_likelihood(pitches, log=True)
     assert math.isfinite(value) and value < 0
 
 

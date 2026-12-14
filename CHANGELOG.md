@@ -78,8 +78,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `tonal_spike`, `tonalness_histogram`, the scalar-passage features, tonal
   tension and the key written for IDyOM (#38).
 - `temperley_likelihood` is deterministic: the central pitch is integrated
-  over its prior instead of drawn at random, and the result is the natural
-  log-likelihood, so long melodies no longer underflow to 0 (#38).
+  over its prior instead of drawn at random. It still returns a probability;
+  `log=True` returns the natural log-likelihood instead, which long melodies
+  need because their probability underflows to 0 (#38).
 - Tonal tension reads a melody's own key signature (with the minor-key
   fifths from #13) instead of reading the MIDI file again, so melodies built
   in memory with a key signature use it too.

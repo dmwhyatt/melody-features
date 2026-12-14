@@ -638,9 +638,9 @@ def get_pitch_class_features(melody: Melody) -> Dict:
 # since this feature set is the result of a systematic review of toolboxes, we can't return it right now
 # but it's here and it works
 @novel
-def temperley_likelihood(pitches: list[int]) -> float:
+def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
     """
-    The log-likelihood of a melody under David Temperley's Bayesian pitch model
+    The likelihood of a melody under David Temperley's Bayesian pitch model
     (http://davidtemperley.com/wp-content/uploads/2015/11/temperley-cs08.pdf).
 
     Each note after the first is scored by a range profile centred on the
@@ -654,16 +654,21 @@ def temperley_likelihood(pitches: list[int]) -> float:
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    log : bool, optional
+        If True, return the natural-log likelihood, which stays usable for
+        long melodies. If False (default), return the probability itself,
+        which underflows to 0.0 for long melodies.
 
     Returns
     -------
     float
-        Natural-log likelihood of the melody (0.0 for fewer than two notes).
-        Before 1.4.0 this returned a raw probability from one random draw of
-        the central pitch.
+        Probability of the melody, or its natural log with ``log=True``.
+        Melodies with fewer than two notes give 1.0 (0.0 with ``log=True``):
+        no note is predicted. Before 1.4.0 the result came from one random
+        draw of the central pitch.
     """
     if len(pitches) < 2:
-        return 0.0
+        return 0.0 if log else 1.0
 
     notes_ints = np.arange(0, 120, 1)
     key_profile = np.array(
@@ -694,7 +699,10 @@ def temperley_likelihood(pitches: list[int]) -> float:
     normalisers = range_profiles @ prox_key.T
     with np.errstate(divide="ignore"):
         log_given_central = np.log(numerators).sum(axis=1) - np.log(normalisers).sum(axis=1)
-    return float(scipy.special.logsumexp(log_given_central + np.log(central_prior[keep])))
+    log_likelihood = float(
+        scipy.special.logsumexp(log_given_central + np.log(central_prior[keep]))
+    )
+    return log_likelihood if log else float(np.exp(log_likelihood))
 
 def get_complexity_features(
     melody: Melody, phrase_gap: float = 1.5, max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER
