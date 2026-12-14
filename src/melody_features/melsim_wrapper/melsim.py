@@ -89,13 +89,17 @@ Num:        Name:
 
 """
 
+
 import json
 import logging
+import math
+import os
 import subprocess
 import tempfile
 from itertools import combinations
+from numbers import Real
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -132,50 +136,78 @@ github_repos = {
 }
 
 
+# The R snippets below take their data from ``commandArgs()``. Package names
+# and repositories are passed as arguments after the script, never pasted
+# into R source.
+_R_MISSING_PACKAGES = """
+packages <- commandArgs(trailingOnly = TRUE)
+missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+cat(jsonlite::toJSON(as.character(missing)))
+"""
+
+_R_INSTALL_CRAN = """
+packages <- commandArgs(trailingOnly = TRUE)
+utils::chooseCRANmirror(ind = 1)
+utils::install.packages(packages, dependencies = TRUE)
+"""
+
+_R_INSTALL_GITHUB = """
+repos <- commandArgs(trailingOnly = TRUE)
+if (!requireNamespace("remotes", quietly = TRUE)) {
+    utils::chooseCRANmirror(ind = 1)
+    utils::install.packages("remotes")
+}
+for (repo in repos) {
+    remotes::install_github(repo, upgrade = "always", dependencies = TRUE)
+}
+"""
+
+# The batch runner that every similarity call goes through.
+_BATCH_SCRIPT = Path(__file__).with_name("melsim_batch.R")
+
+
+def _missing_r_packages(packages: Sequence[str]) -> List[str]:
+    """Return the packages in ``packages`` that R cannot load."""
+    result = subprocess.run(
+        ["Rscript", "-e", _R_MISSING_PACKAGES, *packages],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    output = result.stdout.strip()
+    return json.loads(output) if output else []
+
+
 def check_r_packages_installed(install_missing: bool = False, n_retries: int = 3):
     """Check if required R packages are installed."""
     from tenacity import RetryError, Retrying, stop_after_attempt, wait_exponential
-    
-    check_script = """
-    packages <- c({packages})
-    missing <- packages[!sapply(packages, requireNamespace, quietly = TRUE)]
-    if (length(missing) > 0) {{
-        cat(jsonlite::toJSON(missing))
-    }}
-    """
-
-    packages_str = ", ".join([f'"{p}"' for p in r_cran_packages + r_github_packages])
-    check_script = check_script.format(packages=packages_str)
 
     try:
-        result = subprocess.run(
-            ["Rscript", "-e", check_script], capture_output=True, text=True, check=True,
-            stdin=subprocess.DEVNULL,
-        )
-        missing_packages = json.loads(result.stdout.strip()) if result.stdout.strip() else []
-
-        if missing_packages:
-            if install_missing:
-                for package in missing_packages:
-                    try:
-                        for attempt in Retrying(
-                            stop=stop_after_attempt(n_retries),
-                            wait=wait_exponential(multiplier=1, min=1, max=10),
-                        ):
-                            with attempt:
-                                install_r_package(package)
-                    except RetryError as e:
-                        raise RuntimeError(
-                            f"Failed to install R package '{package}' after {n_retries} attempts. "
-                            "See above for the traceback."
-                        ) from e
-            else:
-                raise ImportError(
-                    f"Packages {missing_packages} are required but not installed. "
-                    "You can install them by running: install_dependencies()"
-                )
+        missing_packages = _missing_r_packages(r_cran_packages + r_github_packages)
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f"Error checking R packages: {e.stderr}")
+
+    if not missing_packages:
+        return
+    if not install_missing:
+        raise ImportError(
+            f"Packages {missing_packages} are required but not installed. "
+            "You can install them by running: install_dependencies()"
+        )
+    for package in missing_packages:
+        try:
+            for attempt in Retrying(
+                stop=stop_after_attempt(n_retries),
+                wait=wait_exponential(multiplier=1, min=1, max=10),
+            ):
+                with attempt:
+                    install_r_package(package)
+        except RetryError as e:
+            raise RuntimeError(
+                f"Failed to install R package '{package}' after {n_retries} attempts. "
+                "See above for the traceback."
+            ) from e
 
 
 def install_r_package(package: str):
@@ -183,21 +215,16 @@ def install_r_package(package: str):
     logger = logging.getLogger("melody_features")
     if package in r_cran_packages:
         logger.info(f"Installing CRAN package '{package}'...")
-        install_script = f"""
-        utils::chooseCRANmirror(ind=1)
-        utils::install.packages("{package}", dependencies=TRUE)
-        """
-        subprocess.run(["Rscript", "-e", install_script], check=True, stdin=subprocess.DEVNULL)
+        subprocess.run(
+            ["Rscript", "-e", _R_INSTALL_CRAN, package], check=True, stdin=subprocess.DEVNULL
+        )
     elif package in r_github_packages:
         logger.info(f"Installing GitHub package '{package}'...")
-        repo = github_repos[package]
-        install_script = f"""
-        if (!requireNamespace("remotes", quietly = TRUE)) {{
-            utils::install.packages("remotes")
-        }}
-        remotes::install_github("{repo}", upgrade="always", dependencies=TRUE)
-        """
-        subprocess.run(["Rscript", "-e", install_script], check=True, stdin=subprocess.DEVNULL)
+        subprocess.run(
+            ["Rscript", "-e", _R_INSTALL_GITHUB, github_repos[package]],
+            check=True,
+            stdin=subprocess.DEVNULL,
+        )
     else:
         raise ValueError(f"Unknown package type for '{package}'")
 
@@ -205,66 +232,33 @@ def install_r_package(package: str):
 def install_dependencies():
     """Install all required R packages."""
     logger = logging.getLogger("melody_features")
-    check_script = """
-    packages <- c({packages})
-    missing <- packages[!sapply(packages, requireNamespace, quietly = TRUE)]
-    cat(jsonlite::toJSON(missing))
-    """
-
-    packages_str = ", ".join([f'"{p}"' for p in r_cran_packages])
-    check_script_cran = check_script.format(packages=packages_str)
 
     try:
-        result = subprocess.run(
-            ["Rscript", "-e", check_script_cran],
-            capture_output=True,
-            text=True,
-            check=True,
-            stdin=subprocess.DEVNULL,
-        )
-        missing_cran = json.loads(result.stdout.strip()) if result.stdout.strip() else []
-
-        if missing_cran:
-            logger.info("Installing missing CRAN packages...")
-            cran_script = f"""
-            utils::chooseCRANmirror(ind=1)
-            utils::install.packages(c({", ".join([f'"{p}"' for p in missing_cran])}), dependencies=TRUE)
-            """
-            subprocess.run(["Rscript", "-e", cran_script], check=True, stdin=subprocess.DEVNULL)
-        else:
-            logger.info("Skipping install: All CRAN packages are already installed.")
+        missing_cran = _missing_r_packages(r_cran_packages)
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f"Error checking CRAN packages: {e.stderr}")
-
-    packages_str = ", ".join([f'"{p}"' for p in r_github_packages])
-    check_script_github = check_script.format(packages=packages_str)
+    if missing_cran:
+        logger.info("Installing missing CRAN packages...")
+        subprocess.run(
+            ["Rscript", "-e", _R_INSTALL_CRAN, *missing_cran], check=True, stdin=subprocess.DEVNULL
+        )
+    else:
+        logger.info("Skipping install: All CRAN packages are already installed.")
 
     try:
-        result = subprocess.run(
-            ["Rscript", "-e", check_script_github],
-            capture_output=True,
-            text=True,
-            check=True,
-            stdin=subprocess.DEVNULL,
-        )
-        missing_github = json.loads(result.stdout.strip()) if result.stdout.strip() else []
-
-        if missing_github:
-            logger.info("Installing missing GitHub packages...")
-            for package in missing_github:
-                repo = github_repos[package]
-                logger.info(f"Installing {package} from {repo}...")
-                install_script = f"""
-                if (!requireNamespace("remotes", quietly = TRUE)) {{
-                    utils::install.packages("remotes")
-                }}
-                remotes::install_github("{repo}", upgrade="always", dependencies=TRUE)
-                """
-                subprocess.run(["Rscript", "-e", install_script], check=True, stdin=subprocess.DEVNULL)
-        else:
-            logger.info("Skipping install: All GitHub packages are already installed.")
+        missing_github = _missing_r_packages(r_github_packages)
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f"Error checking GitHub packages: {e.stderr}")
+    if missing_github:
+        logger.info("Installing missing GitHub packages...")
+        repos = [github_repos[package] for package in missing_github]
+        for repo in repos:
+            logger.info(f"Installing {repo}...")
+        subprocess.run(
+            ["Rscript", "-e", _R_INSTALL_GITHUB, *repos], check=True, stdin=subprocess.DEVNULL
+        )
+    else:
+        logger.info("Skipping install: All GitHub packages are already installed.")
 
     logger.info("All dependencies are installed and up to date.")
 
@@ -360,6 +354,141 @@ def get_similarity_from_midi(
 COMPOSITE_MEASURES = {"opti3"}
 
 
+class MelsimError(RuntimeError):
+    """A melsim comparison could not be computed."""
+
+
+def _check_name(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{what} must be a non-empty string, got {value!r}")
+    return value
+
+
+def _file_spec(path: Union[str, Path]) -> Dict[str, str]:
+    return {"path": str(Path(path).resolve())}
+
+
+def _notes_spec(name: str, pitches, starts, ends) -> Dict[str, Any]:
+    pitches = np.asarray(pitches, dtype=float)
+    starts = np.asarray(starts, dtype=float)
+    ends = np.asarray(ends, dtype=float)
+    if not (pitches.ndim == starts.ndim == ends.ndim == 1):
+        raise ValueError(f"{name}: pitches, starts and ends must be one-dimensional")
+    if not (len(pitches) == len(starts) == len(ends)):
+        raise ValueError(
+            f"{name}: pitches, starts and ends must have the same length "
+            f"(got {len(pitches)}, {len(starts)}, {len(ends)})"
+        )
+    durations = ends - starts
+    for label, values in (("pitches", pitches), ("starts", starts), ("ends", ends)):
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{name}: {label} must be finite numbers")
+    return {
+        "name": name,
+        "onset": starts.tolist(),
+        "pitch": pitches.tolist(),
+        "duration": durations.tolist(),
+    }
+
+
+def _validate_response(entry: Any, position: int) -> Dict[str, Any]:
+    """Check one entry of the R response and return it in normal form.
+
+    Every entry has a ``status`` of ``"ok"``, ``"undefined"`` or ``"failed"``.
+    ``score`` is a finite float for ``"ok"`` and ``None`` otherwise.
+    """
+    if not isinstance(entry, dict):
+        raise MelsimError(f"R response entry {position} is not an object: {entry!r}")
+    status = entry.get("status")
+    score = entry.get("score")
+    error = entry.get("error")
+    if status == "ok":
+        if isinstance(score, bool) or not isinstance(score, Real) or not math.isfinite(score):
+            raise MelsimError(f"R response entry {position} has an invalid score: {score!r}")
+        return {"status": "ok", "score": float(score), "error": None}
+    if status in ("undefined", "failed"):
+        if score is not None:
+            raise MelsimError(
+                f"R response entry {position} has status {status!r} but a score: {score!r}"
+            )
+        return {"status": status, "score": None, "error": str(error) if error else status}
+    raise MelsimError(f"R response entry {position} has an unknown status: {status!r}")
+
+
+def _run_melsim(
+    melodies: List[Dict[str, Any]],
+    comparisons: List[Dict[str, Any]],
+    r_timeout: int = 300,
+) -> List[Dict[str, Any]]:
+    """Run ``melsim_batch.R`` and return one validated entry per comparison.
+
+    The request and response are JSON files in a private temporary
+    directory. The R script reads every path, name and note value as data,
+    so nothing from the caller becomes R source code.
+    """
+    if not comparisons:
+        return []
+
+    with tempfile.TemporaryDirectory(prefix="melsim_") as tmp:
+        request_path = Path(tmp) / "request.json"
+        response_path = Path(tmp) / "response.json"
+        request_path.write_text(
+            json.dumps({"melodies": melodies, "comparisons": comparisons}, allow_nan=False),
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        # Paths reach R as UTF-8 text; R needs a UTF-8 locale to open them.
+        if "UTF-8" not in env.get("LC_ALL", "") + env.get("LC_CTYPE", "") + env.get("LANG", ""):
+            env["LC_ALL"] = "C.UTF-8"
+        try:
+            subprocess.run(
+                ["Rscript", "--vanilla", str(_BATCH_SCRIPT), str(request_path), str(response_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+                stdin=subprocess.DEVNULL,
+                timeout=r_timeout,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"R batch process timed out after {r_timeout}s ({len(comparisons)} comparisons)."
+            )
+        except subprocess.CalledProcessError as e:
+            stderr_snippet = (e.stderr or "").strip()[-2000:]
+            raise RuntimeError(
+                "R batch process exited with error.\n"
+                f"R stderr (last 2000 chars):\n{stderr_snippet or '(empty)'}"
+            )
+
+        try:
+            raw = json.loads(response_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise RuntimeError("R batch process wrote no response file.")
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"Error parsing R JSON output: {e}")
+
+    if not isinstance(raw, list) or len(raw) != len(comparisons):
+        got = len(raw) if isinstance(raw, list) else type(raw).__name__
+        raise MelsimError(
+            f"R returned {got} results for {len(comparisons)} comparisons; "
+            "results cannot be matched to their comparisons."
+        )
+    return [_validate_response(entry, i) for i, entry in enumerate(raw)]
+
+
+def _single_score(entry: Dict[str, Any], description: str) -> float:
+    """The score for a one-comparison call: a float, NaN if undefined."""
+    if entry["status"] == "ok":
+        return entry["score"]
+    if entry["status"] == "undefined":
+        logging.getLogger("melody_features").warning(
+            "melsim gave no score for %s: %s", description, entry["error"]
+        )
+        return float("nan")
+    raise RuntimeError(f"Error calculating similarity ({description}): {entry['error']}")
+
+
 def _compute_single_similarity(
     file1: Path,
     file2: Path,
@@ -368,86 +497,18 @@ def _compute_single_similarity(
     r_timeout: int = 300,
 ) -> float:
     """Compute similarity between two MIDI files with a single R call.
-    
-    This mirrors the simple R script approach for maximum performance.
+
+    Returns NaN (with a warning) when melsim gives no score for the pair,
+    and raises ``RuntimeError`` when the comparison cannot run.
     """
-    # Ensure absolute paths for R
-    file1_abs = str(file1.resolve()) if isinstance(file1, Path) else str(Path(file1).resolve())
-    file2_abs = str(file2.resolve()) if isinstance(file2, Path) else str(Path(file2).resolve())
-    
-    # Determine how to create the similarity measure
-    if method in COMPOSITE_MEASURES:
-        # Composite measures like opti3 are accessed directly
-        sim_measure_code = f'sim_measure <- similarity_measures${method}'
-    else:
-        # Basic measures need sim_measure_factory with a transformation
-        trans = transformation if transformation else "pitch"
-        sim_measure_code = f'''sim_measure <- sim_measure_factory$new(
-    name = "{method}",
-    full_name = "{method}",
-    transformation = "{trans}",
-    parameters = list(),
-    sim_measure = "{method}"
-)'''
-    
-    # Build the R script
-    r_script = f'''
-library(melsim)
-library(dplyr)
-
-file1 <- "{file1_abs}"
-file2 <- "{file2_abs}"
-
-# Read MIDI files using melsim's built-in reader
-mel1_data <- melsim:::read_midi(file1) %>% dplyr::rename(duration = durations)
-mel2_data <- melsim:::read_midi(file2) %>% dplyr::rename(duration = durations)
-
-# Create melody objects
-mel1 <- melody_factory$new(mel_data = mel1_data, mel_meta = list(name = basename(file1)))
-mel2 <- melody_factory$new(mel_data = mel2_data, mel_meta = list(name = basename(file2)))
-
-# Create similarity measure
-{sim_measure_code}
-
-# Compute similarity (suppress verbose output)
-result <- melsim(mel1, mel2, sim_measures = sim_measure, verbose = FALSE, with_progress = FALSE)
-
-# Output just the score
-# For composite measures (like opti3), the result contains multiple rows with different algorithms
-# Extract the row matching the requested method name, otherwise use the first row
-if ("algorithm" %in% names(result$data)) {{
-    method_row <- result$data[result$data$algorithm == "{method}", ]
-    if (nrow(method_row) > 0) {{
-        cat(method_row$sim[1])
-    }} else {{
-        cat(result$data$sim[1])
-    }}
-}} else {{
-    cat(result$data$sim[1])
-}}
-'''
-
-    try:
-        result = subprocess.run(
-            ["Rscript", "-e", r_script],
-            capture_output=True,
-            text=True,
-            check=True,
-            stdin=subprocess.DEVNULL,
-            timeout=r_timeout,
-        )
-        # Extract just the numeric value from the output (in case of extra logging)
-        output = result.stdout.strip()
-        # Get the last line which should be the numeric result
-        lines = output.split('\n')
-        return float(lines[-1].strip())
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(
-            f"R process timed out after {r_timeout}s computing single similarity "
-            f"({method}/{transformation}). "
-        )
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Error calculating similarity: {e.stderr}")
+    method = _check_name(method, "method")
+    trans = _check_name(transformation or "pitch", "transformation")
+    [entry] = _run_melsim(
+        [_file_spec(file1), _file_spec(file2)],
+        [{"i1": 0, "i2": 1, "method": method, "transformation": trans}],
+        r_timeout=r_timeout,
+    )
+    return _single_score(entry, f"{Path(file1).name} vs {Path(file2).name}, {method}/{trans}")
 
 
 def _compute_pairwise_similarities(
@@ -502,183 +563,61 @@ def _compute_batch_similarities(
     r_timeout: int = 300,
 ) -> Dict[Tuple[str, str, str, str], float]:
     """Compute a batch of similarities in a single R process.
-    
-    This is the key optimization - one R process handles many comparisons.
-    
+
     Parameters
     ----------
     comparisons : List[Tuple[Path, Path, str, str]]
         List of (file1, file2, method, transformation) tuples
+
+    Returns
+    -------
+    Dict[Tuple[str, str, str, str], float]
+        ``(file1 name, file2 name, method, transformation)`` to score, for
+        every comparison that produced a score. A comparison that fails
+        (missing or unreadable file, unknown measure) or for which melsim
+        gives no score is left out and logged; it never affects the scores
+        of the other comparisons.
     """
     if not comparisons:
         return {}
-    
-    # Create a temporary R script file for the batch
-    # Build file list and comparison indices (using absolute paths)
-    unique_files = {}
-    file_index = 0
-    
-    for f1, f2, _, _ in comparisons:
-        f1_abs = str(f1.resolve()) if isinstance(f1, Path) else str(Path(f1).resolve())
-        f2_abs = str(f2.resolve()) if isinstance(f2, Path) else str(Path(f2).resolve())
-        if f1_abs not in unique_files:
-            unique_files[f1_abs] = file_index
-            file_index += 1
-        if f2_abs not in unique_files:
-            unique_files[f2_abs] = file_index
-            file_index += 1
-    
-    # Build R script
-    file_paths_r = ", ".join([f'"{f}"' for f in unique_files.keys()])
-    
-    # Build comparison list
-    comp_lines = []
+
+    file_index: Dict[str, int] = {}
+    melodies: List[Dict[str, str]] = []
+    requests = []
     for f1, f2, method, trans in comparisons:
-        f1_abs = str(f1.resolve()) if isinstance(f1, Path) else str(Path(f1).resolve())
-        f2_abs = str(f2.resolve()) if isinstance(f2, Path) else str(Path(f2).resolve())
-        idx1 = unique_files[f1_abs] + 1  # R is 1-indexed
-        idx2 = unique_files[f2_abs] + 1
-        comp_lines.append(f'list(i1={idx1}, i2={idx2}, method="{method}", transformation="{trans}")')
-    
-    comparisons_r = ", ".join(comp_lines)
-    
-    r_script = f'''
-library(melsim)
-library(dplyr)
+        indices = []
+        for f in (f1, f2):
+            spec = _file_spec(f)
+            if spec["path"] not in file_index:
+                file_index[spec["path"]] = len(melodies)
+                melodies.append(spec)
+            indices.append(file_index[spec["path"]])
+        requests.append({
+            "i1": indices[0],
+            "i2": indices[1],
+            "method": _check_name(method, "method"),
+            "transformation": _check_name(trans or "pitch", "transformation"),
+        })
 
-# Load all unique files once
-file_paths <- c({file_paths_r})
-melodies <- list()
+    entries = _run_melsim(melodies, requests, r_timeout=r_timeout)
 
-for (i in seq_along(file_paths)) {{
-    tryCatch({{
-        mel_data <- melsim:::read_midi(file_paths[i]) %>%
-            dplyr::rename(duration = durations)
-        melodies[[i]] <- melody_factory$new(
-            mel_data = mel_data,
-            mel_meta = list(name = basename(file_paths[i]))
+    results = {}
+    problems = []
+    for (f1, f2, method, trans), entry in zip(comparisons, entries):
+        key = (Path(f1).name, Path(f2).name, method, trans)
+        if entry["status"] == "ok":
+            results[key] = entry["score"]
+        else:
+            problems.append(f"{key}: {entry['error']}")
+
+    if problems:
+        shown = "\n  ".join(problems[:10])
+        more = f"\n  ... and {len(problems) - 10} more" if len(problems) > 10 else ""
+        logging.getLogger("melody_features").warning(
+            "%d of %d melsim comparisons gave no score:\n  %s%s",
+            len(problems), len(comparisons), shown, more,
         )
-    }}, error = function(e) {{
-        melodies[[i]] <<- NULL
-    }})
-}}
-
-# Define comparisons
-comparisons <- list({comparisons_r})
-
-# Compute all similarities
-results <- numeric(length(comparisons))
-for (j in seq_along(comparisons)) {{
-    comp <- comparisons[[j]]
-    mel1 <- melodies[[comp$i1]]
-    mel2 <- melodies[[comp$i2]]
-    
-    if (is.null(mel1) || is.null(mel2)) {{
-        results[j] <- NA
-    }} else {{
-        tryCatch({{
-            # Check if it's a composite measure (like opti3) or needs sim_measure_factory
-            if (comp$method %in% c("opti3")) {{
-                sim_measure <- similarity_measures[[comp$method]]
-            }} else {{
-                # Use sim_measure_factory for basic measures
-                trans <- if (!is.null(comp$transformation)) comp$transformation else "pitch"
-                sim_measure <- sim_measure_factory$new(
-                    name = comp$method,
-                    full_name = comp$method,
-                    transformation = trans,
-                    parameters = list(),
-                    sim_measure = comp$method
-                )
-            }}
-            result <- melsim(mel1, mel2, sim_measures = sim_measure, verbose = FALSE, with_progress = FALSE)
-            # For composite measures (like opti3), the result contains multiple rows with different algorithms
-            # Extract the row matching the requested method name, otherwise use the first row
-            if ("algorithm" %in% names(result$data)) {{
-                method_row <- result$data[result$data$algorithm == comp$method, ]
-                if (nrow(method_row) > 0) {{
-                    results[j] <- method_row$sim[1]
-                }} else {{
-                    results[j] <- result$data$sim[1]
-                }}
-            }} else {{
-                results[j] <- result$data$sim[1]
-            }}
-        }}, error = function(e) {{
-            results[j] <<- NA
-        }})
-    }}
-}}
-
-# Output as JSON
-cat(jsonlite::toJSON(results))
-'''
-    
-    _script_dir = Path(__file__).parent
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".R", delete=False, encoding="utf-8", dir=_script_dir
-    ) as tmp:
-        tmp.write(r_script)
-        tmp_path = tmp.name
-
-    try:
-        result = subprocess.run(
-            ["Rscript", "--vanilla", tmp_path],
-            capture_output=True,
-            text=True,
-            check=True,
-            stdin=subprocess.DEVNULL,
-            timeout=r_timeout,
-        )
-
-        # Extract just the JSON from output (skip any logging lines).
-        # R may emit logging/warning lines before the JSON array.
-        raw_stdout = result.stdout.strip()
-        json_line = ""
-        for line in raw_stdout.split('\n'):
-            stripped = line.strip()
-            if stripped.startswith('['):
-                json_line = stripped
-                break
-
-        if not json_line:
-            # R exited cleanly but produced no JSON — surface stderr to diagnose
-            stderr_snippet = (result.stderr or "").strip()[-2000:]
-            raise RuntimeError(
-                f"R batch script produced no JSON output.\n"
-                f"R stderr (last 2000 chars):\n{stderr_snippet or '(empty)'}\n"
-                f"R stdout:\n{raw_stdout or '(empty)'}"
-            )
-
-        scores = json.loads(json_line)
-
-        # Build result dictionary
-        results = {}
-        for idx, (f1, f2, method, trans) in enumerate(comparisons):
-            score = scores[idx] if idx < len(scores) else None
-            if score is not None and not (isinstance(score, float) and np.isnan(score)):
-                # Include transformation in key to distinguish different transformations
-                f1_name = f1.name if isinstance(f1, Path) else Path(f1).name
-                f2_name = f2.name if isinstance(f2, Path) else Path(f2).name
-                results[(f1_name, f2_name, method, trans)] = float(score)
-
-        return results
-
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(
-            f"R batch process timed out after {r_timeout}s "
-            f"({len(comparisons)} comparisons). "
-        )
-    except subprocess.CalledProcessError as e:
-        stderr_snippet = (e.stderr or "").strip()[-2000:]
-        raise RuntimeError(
-            f"R batch process exited with error.\n"
-            f"R stderr (last 2000 chars):\n{stderr_snippet or '(empty)'}"
-        )
-    except json.JSONDecodeError as e:
-        raise RuntimeError(f"Error parsing R JSON output: {e}")
-    finally:
-        Path(tmp_path).unlink(missing_ok=True)
+    return results
 
 
 def _save_results(
@@ -722,92 +661,29 @@ def get_similarity(
     melody2_ends: np.ndarray,
     method: str,
     transformation: str = "pitch",
+    r_timeout: int = 300,
 ) -> float:
     """Calculate similarity between two melodies using the specified method.
-    
+
     This is a legacy function that accepts pre-parsed melody data.
     For better performance, use get_similarity_from_midi() which uses
     melsim's built-in MIDI reader.
+
+    Returns NaN (with a warning) when melsim gives no score, and raises
+    ``RuntimeError`` when the comparison cannot run.
     """
-    # Convert arrays to comma-separated strings
-    pitches1_str = ",".join(map(str, melody1_pitches))
-    starts1_str = ",".join(map(str, melody1_starts))
-    durations1 = melody1_ends - melody1_starts
-    durations1_str = ",".join(map(str, durations1))
-    
-    pitches2_str = ",".join(map(str, melody2_pitches))
-    starts2_str = ",".join(map(str, melody2_starts))
-    durations2 = melody2_ends - melody2_starts
-    durations2_str = ",".join(map(str, durations2))
-
-    # Determine how to create the similarity measure
-    if method in COMPOSITE_MEASURES:
-        sim_measure_code = f'sim_measure <- similarity_measures${method}'
-    else:
-        trans = transformation if transformation else "pitch"
-        sim_measure_code = f'''sim_measure <- sim_measure_factory$new(
-    name = "{method}",
-    full_name = "{method}",
-    transformation = "{trans}",
-    parameters = list(),
-    sim_measure = "{method}"
-)'''
-
-    r_script = f'''
-library(melsim)
-library(dplyr)
-
-# Create melody data frames
-mel1_data <- tibble::tibble(
-    onset = c({starts1_str}),
-    pitch = c({pitches1_str}),
-    duration = c({durations1_str})
-)
-
-mel2_data <- tibble::tibble(
-    onset = c({starts2_str}),
-    pitch = c({pitches2_str}),
-    duration = c({durations2_str})
-)
-
-# Create melody objects
-mel1 <- melody_factory$new(mel_data = mel1_data, mel_meta = list(name = "melody1"))
-mel2 <- melody_factory$new(mel_data = mel2_data, mel_meta = list(name = "melody2"))
-
-# Create similarity measure
-{sim_measure_code}
-
-# Compute similarity (suppress verbose output)
-result <- melsim(mel1, mel2, sim_measures = sim_measure, verbose = FALSE, with_progress = FALSE)
-
-# Output just the score
-# For composite measures (like opti3), the result contains multiple rows with different algorithms
-# Extract the row matching the requested method name, otherwise use the first row
-if ("algorithm" %in% names(result$data)) {{
-    method_row <- result$data[result$data$algorithm == "{method}", ]
-    if (nrow(method_row) > 0) {{
-        cat(method_row$sim[1])
-    }} else {{
-        cat(result$data$sim[1])
-    }}
-}} else {{
-    cat(result$data$sim[1])
-}}
-'''
-
-    try:
-        result = subprocess.run(
-            ["Rscript", "-e", r_script],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        # Extract just the numeric value from the output (in case of extra logging)
-        output = result.stdout.strip()
-        lines = output.split('\n')
-        return float(lines[-1].strip())
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Error calculating similarity: {e.stderr}")
+    method = _check_name(method, "method")
+    trans = _check_name(transformation or "pitch", "transformation")
+    melodies = [
+        _notes_spec("melody1", melody1_pitches, melody1_starts, melody1_ends),
+        _notes_spec("melody2", melody2_pitches, melody2_starts, melody2_ends),
+    ]
+    [entry] = _run_melsim(
+        melodies,
+        [{"i1": 0, "i2": 1, "method": method, "transformation": trans}],
+        r_timeout=r_timeout,
+    )
+    return _single_score(entry, f"{method}/{trans}")
 
 
 def load_midi_file(

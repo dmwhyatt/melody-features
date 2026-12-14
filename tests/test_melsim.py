@@ -6,14 +6,20 @@ Tests the melody similarity calculation wrapper that interfaces with the R melsi
 # I wrote this for AMADS a while back, so have brought these tests over from there.
 # they're slightly different to the AMADS tests but the functionality is roughly the same.
 
+import json
 import os
 import shutil
+import subprocess
 import tempfile
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 import pytest
 import numpy as np
 
+from melody_features.melsim_wrapper import melsim as melsim_module
 from melody_features.melsim_wrapper.melsim import (
+    MelsimError,
+    _compute_batch_similarities,
     _convert_strings_to_tuples,
     check_python_package_installed,
     check_r_packages_installed,
@@ -40,6 +46,7 @@ class TestMelsimDependencies:
         mock_subprocess.assert_called_once()
         args = mock_subprocess.call_args[0][0]
         assert args[0] == "Rscript"
+        assert args[3:] == melsim_module.r_cran_packages + melsim_module.r_github_packages
 
     @patch('subprocess.run')
     def test_check_r_packages_installed_missing_packages(self, mock_subprocess):
@@ -69,8 +76,10 @@ class TestMelsimDependencies:
         mock_subprocess.assert_called_once()
         args = mock_subprocess.call_args[0][0]
         assert args[0] == "Rscript"
-        assert "tibble" in args[2]
         assert "install.packages" in args[2]
+        # The package name is an argument, not part of the R source.
+        assert args[3:] == ["tibble"]
+        assert "tibble" not in args[2]
 
     @patch('subprocess.run')
     def test_install_r_package_github(self, mock_subprocess):
@@ -83,7 +92,7 @@ class TestMelsimDependencies:
         args = mock_subprocess.call_args[0][0]
         assert args[0] == "Rscript"
         assert "install_github" in args[2]
-        assert "sebsilas/melsim" in args[2]
+        assert args[3:] == ["sebsilas/melsim"]
 
     def test_install_r_package_invalid(self):
         """Test installation of unknown package."""
@@ -133,79 +142,201 @@ class TestMidiFileLoading:
                 os.unlink(temp_path)
 
 
-class TestSimilarityCalculation:
-    """Test core similarity calculation functions."""
+def _fake_r(entries=None, *, raw=None, record=None):
+    """A stand-in for ``subprocess.run`` that plays melsim_batch.R.
 
-    @patch('subprocess.run')
-    def test_get_similarity_basic(self, mock_subprocess):
-        """Test basic similarity calculation between two melodies."""
-        # Mock returning similarity value
-        mock_subprocess.return_value = MagicMock(
-            returncode=0,
-            stdout='0.75'
-        )
+    It reads the request the wrapper wrote, records it, and writes
+    ``entries`` (or a score of 0.5 per comparison) as the response.
+    ``raw`` writes that exact text instead.
+    """
+    def run(argv, **kwargs):
+        assert argv[:2] == ["Rscript", "--vanilla"]
+        script, request_path, response_path = argv[2:]
+        assert Path(script) == melsim_module._BATCH_SCRIPT
+        request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+        if record is not None:
+            record.append({"argv": argv, "request": request})
+        if raw is not None:
+            Path(response_path).write_text(raw, encoding="utf-8")
+        else:
+            out = entries if entries is not None else [
+                {"status": "ok", "score": 0.5, "error": None} for _ in request["comparisons"]
+            ]
+            Path(response_path).write_text(json.dumps(out), encoding="utf-8")
+        return MagicMock(returncode=0, stdout="", stderr="")
+    return run
 
-        melody1_pitches = np.array([60, 62, 64, 65])
-        melody1_starts = np.array([0.0, 0.5, 1.0, 1.5])
-        melody1_ends = np.array([0.4, 0.9, 1.4, 1.9])
-        melody2_pitches = np.array([60, 62, 64, 67])
-        melody2_starts = np.array([0.0, 0.5, 1.0, 1.5])
-        melody2_ends = np.array([0.4, 0.9, 1.4, 1.9])
 
-        similarity = get_similarity(
-            melody1_pitches, melody1_starts, melody1_ends,
-            melody2_pitches, melody2_starts, melody2_ends,
-            "Jaccard", "pitch"
-        )
+OK = lambda score: {"status": "ok", "score": score, "error": None}  # noqa: E731
+FAILED = {"status": "failed", "score": None, "error": "file not found"}
+UNDEFINED = {"status": "undefined", "score": None, "error": "melsim returned NA"}
+MELODY_A = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
+MELODY_B = ([60, 62, 64, 67], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
 
-        assert similarity == 0.75, "Should return mocked similarity value"
 
-        # Verify R script was called correctly
-        mock_subprocess.assert_called_once()
-        args = mock_subprocess.call_args[0][0]
-        assert args[0] == "Rscript"
-        assert "Jaccard" in args[2]
-        assert "pitch" in args[2]
+def _arrays(*melodies):
+    return [np.array(x) for melody in melodies for x in melody]
 
-    @patch('subprocess.run')
-    def test_compute_similarity_helper(self, mock_subprocess):
-        """Test the _compute_similarity helper function."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.6')
 
-        melody1_data = ([60, 62, 64], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
-        melody2_data = ([67, 69, 71], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
+class TestRBoundary:
+    """What crosses from Python to R, and how the answer is checked (#31, #32)."""
 
-        similarity = _compute_similarity((melody1_data, melody2_data, "Dice", "int"))
+    def test_batch_script_takes_all_data_from_its_arguments(self):
+        source = melsim_module._BATCH_SCRIPT.read_text(encoding="utf-8")
+        assert "commandArgs(trailingOnly = TRUE)" in source
+        # No Python format fields: nothing is substituted into the script.
+        assert "{" + "file" not in source and "{method}" not in source
 
-        assert similarity == 0.6, "Should return mocked similarity"
-        mock_subprocess.assert_called_once()
-
-    @patch('subprocess.run')
-    def test_batch_compute_similarities(self, mock_subprocess):
-        """Test batch similarity computation."""
-        # _batch_compute_similarities calls get_similarity 3 times, each calling subprocess.run once
-        # So we need to return different values for each call
-        mock_subprocess.side_effect = [
-            MagicMock(returncode=0, stdout='0.5'),
-            MagicMock(returncode=0, stdout='0.7'),
-            MagicMock(returncode=0, stdout='0.3')
+    @pytest.mark.parametrize("name", [
+        'quote"name.mid', "back\\slash.mid", "single'quote.mid", "with space.mid",
+        "ünïcödé.mid", "new\nline.mid", "dollar$(x).mid", "brace{0}.mid",
+    ])
+    def test_file_names_travel_as_data(self, tmp_path, name):
+        a, b = tmp_path / "a.mid", tmp_path / name
+        for path in (a, b):
+            create_test_midi_file(*MELODY_A, filepath=str(path))
+        record = []
+        with patch("subprocess.run", side_effect=_fake_r(record=record)):
+            result = _compute_batch_similarities([(a, b, "Jaccard", "pitch")])
+        assert result == {("a.mid", name, "Jaccard", "pitch"): 0.5}
+        [call] = record
+        assert [m["path"] for m in call["request"]["melodies"]] == [
+            str(a.resolve()), str(b.resolve())
         ]
+        # Only the script and the two JSON files are passed to R.
+        assert len(call["argv"]) == 5
 
-        melody1_data = ([60, 62, 64], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
-        melody2_data = ([67, 69, 71], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
-        melody3_data = ([72, 74, 76], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
+    def test_method_and_transformation_travel_as_data(self, tmp_path):
+        record = []
+        with patch("subprocess.run", side_effect=_fake_r(record=record)):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), 'Jac"card', "pi\\tch")
+        [comparison] = record[0]["request"]["comparisons"]
+        assert comparison == {"i1": 0, "i2": 1, "method": 'Jac"card', "transformation": "pi\\tch"}
 
-        args_list = [
-            (melody1_data, melody2_data, "Jaccard", "pitch"),
-            (melody1_data, melody3_data, "Jaccard", "pitch"),
-            (melody2_data, melody3_data, "Jaccard", "pitch")
-        ]
+    def test_note_data_travels_as_data(self):
+        record = []
+        with patch("subprocess.run", side_effect=_fake_r(record=record)):
+            assert get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard") == 0.5
+        first = record[0]["request"]["melodies"][0]
+        assert first["pitch"] == [60, 62, 64, 65]
+        assert first["onset"] == [0.0, 0.5, 1.0, 1.5]
+        assert first["duration"] == pytest.approx([0.4] * 4)
 
-        similarities = _batch_compute_similarities(args_list)
+    @pytest.mark.parametrize("bad", [
+        dict(melody1_pitches=np.array([60, 62])),
+        dict(melody1_starts=np.array([0.0, np.nan, 1.0, 1.5])),
+        dict(melody1_ends=np.array([0.4, 0.9, np.inf, 1.9])),
+    ])
+    def test_note_data_is_validated_before_r_runs(self, bad):
+        kwargs = dict(zip(
+            ["melody1_pitches", "melody1_starts", "melody1_ends",
+             "melody2_pitches", "melody2_starts", "melody2_ends"],
+            _arrays(MELODY_A, MELODY_B),
+        ))
+        kwargs.update(bad)
+        with patch("subprocess.run") as run, pytest.raises(ValueError):
+            get_similarity(method="Jaccard", **kwargs)
+        run.assert_not_called()
 
-        assert similarities == [0.5, 0.7, 0.3], "Should return mocked similarities"
-        assert mock_subprocess.call_count == 3, "Should be called 3 times (once per similarity calculation)"
+    @pytest.mark.parametrize("position", [0, 1, 2])
+    def test_failed_slot_keeps_the_others_aligned(self, tmp_path, position):
+        files = [tmp_path / f"m{i}.mid" for i in range(4)]
+        for path in files:
+            create_test_midi_file(*MELODY_A, filepath=str(path))
+        comparisons = [(files[0], files[i + 1], "Jaccard", "pitch") for i in range(3)]
+        entries = [OK(0.1), OK(0.2), OK(0.3)]
+        entries[position] = FAILED
+        with patch("subprocess.run", side_effect=_fake_r(entries)):
+            result = _compute_batch_similarities(comparisons)
+        expected = {
+            ("m0.mid", f"m{i + 1}.mid", "Jaccard", "pitch"): (i + 1) / 10
+            for i in range(3) if i != position
+        }
+        assert result == expected
 
+    def test_undefined_scores_are_left_out_of_a_batch(self, tmp_path, caplog):
+        a, b = tmp_path / "a.mid", tmp_path / "b.mid"
+        for path in (a, b):
+            create_test_midi_file(*MELODY_A, filepath=str(path))
+        with patch("subprocess.run", side_effect=_fake_r([UNDEFINED, OK(1.0)])), \
+                caplog.at_level("WARNING", logger="melody_features"):
+            result = _compute_batch_similarities(
+                [(a, b, "correlation", "pitch"), (a, b, "Jaccard", "pitch")]
+            )
+        assert result == {("a.mid", "b.mid", "Jaccard", "pitch"): 1.0}
+        assert "1 of 2 melsim comparisons gave no score" in caplog.text
+        assert "melsim returned NA" in caplog.text
+
+    def test_single_undefined_score_is_nan(self):
+        with patch("subprocess.run", side_effect=_fake_r([UNDEFINED])):
+            assert np.isnan(get_similarity(*_arrays(MELODY_A, MELODY_B), "correlation"))
+
+    def test_single_failure_raises_with_rs_reason(self):
+        with patch("subprocess.run", side_effect=_fake_r([FAILED])), \
+                pytest.raises(RuntimeError, match="file not found"):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+
+    @pytest.mark.parametrize("entry", [
+        {"status": "ok", "score": "NA", "error": None},
+        {"status": "ok", "score": None, "error": None},
+        {"status": "ok", "score": True, "error": None},
+        {"status": "ok", "score": float("nan"), "error": None},
+        {"status": "ok", "score": float("inf"), "error": None},
+        {"status": "failed", "score": 0.3, "error": "x"},
+        {"status": "maybe", "score": None, "error": None},
+        0.5,
+    ])
+    def test_invalid_scores_are_rejected(self, entry):
+        raw = json.dumps([entry])  # Python's json writes NaN/Infinity literals
+        with patch("subprocess.run", side_effect=_fake_r(raw=raw)), \
+                pytest.raises(MelsimError):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+
+    @pytest.mark.parametrize("raw", ["[]", json.dumps([OK(0.1), OK(0.2)]), "{}"])
+    def test_wrong_number_of_results_is_an_error(self, raw):
+        with patch("subprocess.run", side_effect=_fake_r(raw=raw)), \
+                pytest.raises(MelsimError, match="cannot be matched"):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+
+    def test_unparseable_response_is_an_error(self):
+        with patch("subprocess.run", side_effect=_fake_r(raw="[0.5, NA]")), \
+                pytest.raises(RuntimeError, match="Error parsing R JSON output"):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+
+    def test_r_errors_surface_stderr(self):
+        error = subprocess.CalledProcessError(1, "Rscript", stderr="there is no package called 'melsim'")
+        with patch("subprocess.run", side_effect=error), \
+                pytest.raises(RuntimeError, match="no package called"):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+
+    def test_r_timeout_is_reported(self):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("Rscript", 1)), \
+                pytest.raises(RuntimeError, match="timed out"):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard", r_timeout=1)
+
+    def test_no_temporary_files_are_left_in_the_package(self, tmp_path):
+        before = set(melsim_module._BATCH_SCRIPT.parent.iterdir())
+        with patch("subprocess.run", side_effect=_fake_r()):
+            get_similarity(*_arrays(MELODY_A, MELODY_B), "Jaccard")
+        assert set(melsim_module._BATCH_SCRIPT.parent.iterdir()) == before
+
+    def test_legacy_helpers_use_the_same_boundary(self):
+        record = []
+        with patch("subprocess.run", side_effect=_fake_r(record=record)):
+            assert _compute_similarity((MELODY_A, MELODY_B, "Dice", "int")) == 0.5
+            assert _batch_compute_similarities(
+                [(MELODY_A, MELODY_B, "Jaccard", "pitch")] * 3
+            ) == [0.5] * 3
+        assert len(record) == 4
+
+    def test_two_files_use_one_r_call(self, tmp_path):
+        a, b = tmp_path / "a.mid", tmp_path / "b.mid"
+        for path in (a, b):
+            create_test_midi_file(*MELODY_A, filepath=str(path))
+        record = []
+        with patch("subprocess.run", side_effect=_fake_r([OK(0.8)], record=record)):
+            assert get_similarity_from_midi(a, b, method="Jaccard", transformation="pitch") == 0.8
+        assert len(record) == 1
 
 class TestUtilityFunctions:
     """Test utility functions."""
@@ -234,95 +365,6 @@ class TestUtilityFunctions:
         }
         result = _convert_strings_to_tuples(input_dict)
         assert result == input_dict, "Should preserve nested structure"
-
-
-class TestMidiSimilarityFromFiles:
-    """Test MIDI file similarity calculation."""
-
-    @patch('subprocess.run')
-    def test_get_similarity_from_midi_two_files(self, mock_subprocess):
-        """Test similarity calculation between two MIDI files."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.8')
-
-        # pitches, starts, ends - should aim to make this easier in future
-        melody1_data = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-        melody2_data = ([60, 62, 64, 67], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-
-        temp_files = []
-        try:
-            for i, (pitches, starts, ends) in enumerate([melody1_data, melody2_data]):
-                temp_file = tempfile.NamedTemporaryFile(suffix=f'_test_{i}.mid', delete=False)
-                create_test_midi_file(pitches, starts, ends, filepath=temp_file.name)
-                temp_files.append(temp_file.name)
-
-            similarity = get_similarity_from_midi(
-                temp_files[0], 
-                temp_files[1], 
-                method="Jaccard", 
-                transformation="pitch"
-            )
-
-            assert similarity == 0.8, "Should return mocked similarity value"
-            mock_subprocess.assert_called_once()
-
-        finally:
-            for temp_file in temp_files:
-                if os.path.exists(temp_file):
-                    os.unlink(temp_file)
-
-
-class TestMelsimMethodsAndTransformations:
-    """Test all supported similarity methods and transformations."""
-
-    def setup_method(self):
-        """Set up test melodies."""
-        self.melody1_data = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-        self.melody2_data = ([60, 62, 64, 67], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-        
-        self.supported_methods = [
-            "Jaccard", "Kulczynski2", "Russel", "Faith", "Tanimoto", "Dice", 
-            "Mozley", "Ochiai", "Simpson", "cosine", "angular", "correlation",
-            "Tschuprow", "Cramer", "Gower", "Euclidean", "Manhattan", "supremum",
-            "Canberra", "Chord", "Geodesic", "Bray", "Soergel", "Podani",
-            "Whittaker", "eJaccard", "eDice", "Bhjattacharyya", "divergence",
-            "Hellinger", "edit_sim_utf8", "edit_sim", "Levenshtein", "sim_NCD",
-            "const", "sim_dtw"
-        ]
-
-        self.supported_transformations = [
-            "pitch", "int", "fuzzy_int", "parsons", "pc", "ioi_class",
-            "duration_class", "int_X_ioi_class", "implicit_harmonies"
-        ]
-
-    @patch('subprocess.run')
-    def test_all_methods_with_pitch_transformation(self, mock_subprocess):
-        """Test all similarity methods with pitch transformation."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.75')
-
-        for method in self.supported_methods:
-            similarity = get_similarity(
-                np.array(self.melody1_data[0]), np.array(self.melody1_data[1]), np.array(self.melody1_data[2]),
-                np.array(self.melody2_data[0]), np.array(self.melody2_data[1]), np.array(self.melody2_data[2]),
-                method, "pitch"
-            )
-
-            assert similarity == 0.75, f"Method {method} should return mocked similarity"
-            assert method in mock_subprocess.call_args[0][0][2], f"R script should contain method {method}"
-
-    @patch('subprocess.run')  
-    def test_all_transformations_with_jaccard(self, mock_subprocess):
-        """Test all transformations with Jaccard method."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.6')
-
-        for transformation in self.supported_transformations:
-            similarity = get_similarity(
-                np.array(self.melody1_data[0]), np.array(self.melody1_data[1]), np.array(self.melody1_data[2]),
-                np.array(self.melody2_data[0]), np.array(self.melody2_data[1]), np.array(self.melody2_data[2]),
-                "Jaccard", transformation
-            )
-
-            assert similarity == 0.6, f"Transformation {transformation} should return mocked similarity"
-            assert transformation in mock_subprocess.call_args[0][0][2], f"R script should contain transformation {transformation}"
 
 
 class TestMelsimBatchProcessing:
@@ -401,126 +443,6 @@ class TestMelsimBatchProcessing:
             for key, similarity in similarities.items():
                 assert isinstance(similarity, (int, float)), f"Similarity for {key} should be numeric"
                 assert 0.0 <= similarity <= 1.0, f"Similarity for {key} should be in [0,1]: {similarity}"
-
-
-class TestMelsimValidation:
-    """Test validation and error handling."""
-
-    @patch('subprocess.run')
-    def test_similarity_range_validation(self, mock_subprocess):
-        """Test that similarities are in valid range [0.0, 1.0]."""
-        test_values = ['0.0', '0.5', '1.0', '0.25', '0.99']
-
-        for value in test_values:
-            mock_subprocess.return_value = MagicMock(returncode=0, stdout=value)
-
-            similarity = get_similarity(
-                np.array([60, 62, 64]), np.array([0.0, 0.5, 1.0]), np.array([0.4, 0.9, 1.4]),
-                np.array([67, 69, 71]), np.array([0.0, 0.5, 1.0]), np.array([0.4, 0.9, 1.4]),
-                "Jaccard", "pitch"
-            )
-
-            assert 0.0 <= similarity <= 1.0, f"Similarity {similarity} should be in range [0,1]"
-
-    @patch('subprocess.run')
-    def test_similarity_symmetry_property(self, mock_subprocess):
-        """Test that similarity is symmetric: sim(A,B) = sim(B,A)."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.75')
-
-        melody1_data = ([60, 62, 64], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
-        melody2_data = ([67, 69, 71], [0.0, 0.5, 1.0], [0.4, 0.9, 1.4])
-
-        sim_ab = get_similarity(
-            np.array(melody1_data[0]), np.array(melody1_data[1]), np.array(melody1_data[2]),
-            np.array(melody2_data[0]), np.array(melody2_data[1]), np.array(melody2_data[2]),
-            "Jaccard", "pitch"
-        )
-
-        sim_ba = get_similarity(
-            np.array(melody2_data[0]), np.array(melody2_data[1]), np.array(melody2_data[2]),
-            np.array(melody1_data[0]), np.array(melody1_data[1]), np.array(melody1_data[2]),
-            "Jaccard", "pitch"
-        )
-
-        assert sim_ab == sim_ba, "Similarity should be symmetric"
-
-    @patch('subprocess.run')
-    def test_identity_similarity(self, mock_subprocess):
-        """Test that identical melodies have similarity = 1.0."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='1.0')
-
-        melody_data = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-
-        similarity = get_similarity(
-            np.array(melody_data[0]), np.array(melody_data[1]), np.array(melody_data[2]),
-            np.array(melody_data[0]), np.array(melody_data[1]), np.array(melody_data[2]),
-            "Jaccard", "pitch"
-        )
-
-        assert similarity == 1.0, "Identical melodies should have similarity 1.0"
-
-
-class TestMelsimTransformationEffects:
-    """Test how different transformations affect similarity calculations."""
-
-    def setup_method(self):
-        """Set up test melodies with known relationships."""
-        self.melody1 = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-        # Transposed melody
-        self.melody2 = ([62, 64, 66, 67], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-
-    @patch('subprocess.run')
-    def test_pitch_transformation_transposition(self, mock_subprocess):
-        """Test that pitch transformation is affected by transposition."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.6')
-
-        similarity = get_similarity(
-            np.array(self.melody1[0]), np.array(self.melody1[1]), np.array(self.melody1[2]),
-            np.array(self.melody2[0]), np.array(self.melody2[1]), np.array(self.melody2[2]),
-            "Jaccard", "pitch"
-        )
-
-        assert similarity == 0.6
-        assert "pitch" in mock_subprocess.call_args[0][0][2]
-
-    @patch('subprocess.run')
-    def test_interval_transformation_transposition_invariant(self, mock_subprocess):
-        """Test that interval transformation is invariant to transposition."""
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='1.0')
-
-        similarity = get_similarity(
-            np.array(self.melody1[0]), np.array(self.melody1[1]), np.array(self.melody1[2]),
-            np.array(self.melody2[0]), np.array(self.melody2[1]), np.array(self.melody2[2]),
-            "Jaccard", "int"
-        )
-
-        assert similarity == 1.0
-        assert "int" in mock_subprocess.call_args[0][0][2]
-
-class TestMelsimComprehensiveValidation:
-    """Comprehensive validation of all method/transformation combinations."""
-
-    @patch('subprocess.run')
-    def test_comprehensive_method_transformation_matrix(self, mock_subprocess):
-        """Test a subset of method/transformation combinations."""
-        test_methods = ["Jaccard", "Dice", "cosine", "Euclidean", "edit_sim"]
-        test_transformations = ["pitch", "int", "parsons", "pc"]
-
-        mock_subprocess.return_value = MagicMock(returncode=0, stdout='0.5')
-
-        melody1_data = ([60, 62, 64, 65], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-        melody2_data = ([67, 69, 71, 72], [0.0, 0.5, 1.0, 1.5], [0.4, 0.9, 1.4, 1.9])
-
-        for method in test_methods:
-            for transformation in test_transformations:
-                similarity = get_similarity(
-                    np.array(melody1_data[0]), np.array(melody1_data[1]), np.array(melody1_data[2]),
-                    np.array(melody2_data[0]), np.array(melody2_data[1]), np.array(melody2_data[2]),
-                    method, transformation
-                )
-
-                assert isinstance(similarity, float), f"Result for {method}/{transformation} should be float"
-                assert 0.0 <= similarity <= 1.0, f"Similarity for {method}/{transformation} should be in [0,1]"
 
 
 class TestMelsimFileHandling:

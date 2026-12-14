@@ -1,0 +1,97 @@
+name: melsim (R)
+
+# Runs the melsim wrapper against real R and melsim (#31, #32, #42).
+# R and the CRAN packages come from the Ubuntu archive; melsim and the
+# packages it needs from GitHub are pinned to the commits below, so an
+# upstream change shows up as a deliberate bump here, not a random failure.
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  schedule:
+    # Mondays 05:00 UTC, to catch changes in the Ubuntu R packages.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MELSIM_REF: cedbbb94d9abaadbd609f662b3555b9a2b4a61f3      # melsim 0.13.1
+  ITEMBANKR_REF: 052ed0e72a76c3306840039bf279fc0a510725d6
+  HREP_REF: 461f98d030c92098ae2ab1ce9bae0dc464852757
+  PPM_REF: d58e7598e02a6df8a4ef013f5e19987311295196
+  ABCR_REF: ddb23ba8e61442b589c36ef93efc6925926411b6
+
+jobs:
+  melsim:
+    name: melsim on R (Ubuntu 24.04, Python 3.12)
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: pyproject.toml
+
+    - name: Install R and CRAN packages from Ubuntu
+      run: |
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          r-base-core r-base-dev \
+          r-cran-dplyr r-cran-magrittr r-cran-proxy r-cran-purrr r-cran-tidyr \
+          r-cran-r6 r-cran-tibble r-cran-logging r-cran-yaml r-cran-stringr \
+          r-cran-assertthat r-cran-ggplot2 r-cran-cba r-cran-jsonlite r-cran-purrrlyr \
+          r-cran-xml r-cran-psych r-cran-dt r-cran-cli r-cran-plyr r-cran-rdpack \
+          r-cran-checkmate r-cran-memoise r-cran-glue r-cran-data.table r-cran-readr \
+          r-cran-rcpp r-cran-bh r-cran-rlang
+
+    - name: Install remaining CRAN packages
+      run: |
+        sudo Rscript -e 'options(repos = "https://cloud.r-project.org", Ncpus = 4)' \
+          -e 'need <- c("tuneR", "janitor", "tictoc", "emdist", "dtw")' \
+          -e 'need <- need[!vapply(need, requireNamespace, logical(1), quietly = TRUE)]' \
+          -e 'if (length(need)) install.packages(need)'
+
+    - name: Install melsim and its GitHub dependencies (pinned)
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/r-src" && cd "$RUNNER_TEMP/r-src"
+        fetch() {  # fetch <owner/repo> <sha>
+          local name="${1#*/}"
+          git init -q "$name"
+          git -C "$name" fetch -q --depth 1 "https://github.com/$1.git" "$2"
+          git -C "$name" checkout -q FETCH_HEAD
+        }
+        fetch pmcharrison/abcR "$ABCR_REF"
+        fetch pmcharrison/hrep "$HREP_REF"
+        fetch pmcharrison/ppm "$PPM_REF"
+        fetch sebsilas/itembankr "$ITEMBANKR_REF"
+        fetch sebsilas/melsim "$MELSIM_REF"
+        for pkg in abcR hrep ppm itembankr melsim; do
+          sudo R CMD INSTALL --no-docs --no-multiarch "$pkg"
+        done
+        Rscript -e 'cat("melsim", as.character(packageVersion("melsim")), "\n")'
+
+    - name: Install package and test dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+
+    - name: Check that the R packages are found
+      run: python -c "from melody_features.melsim_wrapper.melsim import check_r_packages_installed as c; c()"
+
+    # The melsim tests skip without R in the main test workflow. Here
+    # MELODY_FEATURES_REQUIRE_MELSIM turns that skip into a failure.
+    - name: Run melsim tests
+      env:
+        MELODY_FEATURES_REQUIRE_MELSIM: "1"
+      run: >
+        python -m pytest tests/test_melsim.py tests/test_melsim_r.py
+        "tests/test_known_issues.py::test_31_missing_file_does_not_discard_valid_scores"
+        "tests/test_known_issues.py::test_32_quoted_filenames_reach_r_intact"
+        -o addopts="--import-mode=importlib" -rs
