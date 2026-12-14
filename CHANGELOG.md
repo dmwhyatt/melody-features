@@ -26,18 +26,35 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `track=` (index or name). Notes are ordered by onset. Overlaps of up to a
   1/32 note (`max_legato_overlap`, in quarter notes) are trimmed instead of
   making the file count as polyphonic; larger overlaps and notes that start
-  together are still rejected.
+  together are still rejected. `Melody` applies the same sorting and
+  trimming to notes given as a dict, JSON or `Melody.from_notes`, using
+  the import's `max_legato_overlap` when there was one, so every input path
+  gives features the same notes.
+- IDyOM is given the melody's own notes (the selected track, sorted and
+  trimmed), written with its tempo map, time signature and key signature,
+  not a copy of the source MIDI file (#37).
+- Tempo changes at the same time: the last one in the file applies, not the
+  fastest. A `track=` that is not an int or a name raises
+  `TrackSelectionError`. A stored time signature that cannot be read falls
+  back to 4/4 with a warning, as before 1.4.0.
 - `Melody.from_notes` rejects pitches outside 0–127, durations that are not
-  positive, onsets before 0 or out of order, non-positive tempi and
-  malformed time signatures (#37).
+  positive, onsets before 0 or out of order, non-positive tempi, tempo
+  changes at negative or non-finite times and malformed time signatures
+  (#37).
 - The default tempo is 120 BPM everywhere; `Melody` used 100 (#38).
 - IDyOM scores are joined to melodies by `melody_num`, which every input is
   given once when it is read. A list of paths in an order other than sorted,
   or a skipped (e.g. polyphonic or unreadable) file in a directory, gave
   later melodies another melody's IDyOM score (#12). IDyOM is now run only
-  on the melodies the feature pipeline analyses.
+  on the melodies the feature pipeline analyses, and also for JSON input,
+  which used to get no IDyOM columns; pass `skip_idyom=True` to leave them
+  out.
 - Melodies with the same `melody_id` keep separate rows and numbers; the
-  second one used to take over the first one's `melody_num` (#22).
+  second one used to take over the first one's `melody_num` (#22). With
+  `one_row_per_input=True`, a melody without an ID is named by its position
+  among all inputs, so a skipped and a kept melody cannot share a name. A
+  JSON melody without an `ID` is analysed under its `melody_N` name instead
+  of failing.
 - Inferring a key for IDyOM (`key_estimation="always_infer"`, or
   `"infer_if_necessary"` for a file without a key signature) no longer moves
   later notes: the time of a removed key signature is kept (#16).
@@ -45,8 +62,10 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   processed again, so no row is duplicated (#17). A melody that raises in a
   worker is logged and skipped without stopping the pool.
 - A one-note or empty melody no longer stops the whole batch (#21, #39).
-  Its interpolation-contour features are NaN (fewer than two notes); other
-  features are computed as for any melody.
+  Its numeric interpolation-contour features are NaN and its contour class
+  label and global direction are None (fewer than two notes); other
+  features are computed as for any melody. A bad `n_jobs` is reported
+  before any melody is loaded.
 - Feature collectors pass `phrase_gap`, `max_ngram_order` and
   `corpus_stats` to features that take a `Melody`, so
   `get_fantastic_features` includes `get_mtype_features` and the corpus
@@ -60,13 +79,17 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `note_density_per_quarter_note` (and its variability) and `syncopicity`.
   They used the first tempo for the whole file. Functions that take
   `starts, ends, tempo` accept `tempo_changes=`; the pipeline passes it.
+  Durations measured through a tempo change are rounded to 1e-9 quarter
+  notes, so notes of equal length still count as equal. Tempo changes at the
+  same time keep the last one.
 - `mean_tempo` and `tempo_variability` weight each tempo by how long it is in
   force between the first onset and the last offset. A tempo change after the
   last note gave impossible means, e.g. 660 BPM from 120 and 60 BPM (#27).
 - `syncopation` follows Longuet-Higgins and Lee: a note followed, before the
   next onset, by a rest or its own continuation on a stronger metrical
   position. The weights were reversed, and the position checked was the next
-  note's onset rather than the rest (#28).
+  note's onset rather than the rest (#28). Notes off the 32nd-note grid
+  (triplets, unquantised timing) have no metrical level and are not counted.
 - Complete-rest features no longer add a quarter-note rest after the last
   note. The passage runs to the file's stored length, which includes any
   trailing silence (as jSymbolic measures it), or to the last offset for

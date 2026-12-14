@@ -119,3 +119,18 @@ def test_syncopicity_counts_a_long_final_note_off_the_grid():
     # The last note starts on beat 2 and is held for a half note.
     held = _quarters([0, 1], [1, 3])
     assert syncopicity(held) > 0.0
+
+
+def test_off_grid_notes_are_not_counted_as_syncopated():
+    from melody_features.feature_definitions import metre
+
+    triplets = Melody.from_notes(
+        [60] * 12, [i / 6 for i in range(12)], [(i + 1) / 6 for i in range(12)], tempo=120
+    )
+    hierarchy = metre._metric_hierarchy(
+        triplets.starts, triplets.ends, tempo=120, pitches=triplets.pitches,
+        tempo_changes=triplets.tempo_changes,
+    )
+    # Only the on-grid notes (every third) can contribute, each at most once.
+    assert hierarchy.count(0) == 8
+    assert metre.syncopation(triplets) <= 1.0

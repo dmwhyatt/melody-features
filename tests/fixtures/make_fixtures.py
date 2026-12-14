@@ -104,7 +104,7 @@ def main():
             tpb=tpb,
         )
 
-    # #27: a tempo change ten seconds after the last note ends.
+    # #27: a tempo change at ten seconds, nine seconds after the last note ends.
     _save(
         "trailing_tempo_change.mid",
         _track(
@@ -187,7 +187,8 @@ def main():
     # pickup into the first downbeat of bar 2.
     _save("anacrusis.mid", _track(*meta(), *_notes([67] + SCALE, [Q] * 9, first_delay=3 * Q)))
 
-    # #38 (rest features): quarter-note and half-note rests between notes.
+    # #38 (rest features): quarter-note rests between the first four notes and
+    # half-note rests between the last four, with no rest where the groups meet.
     _save("rests.mid", _track(*meta(), *_notes(SCALE[:4], [Q] * 4, gap=Q), *_notes(SCALE[4:], [Q] * 4, gap=2 * Q)))
 
     # #16: a key signature that arrives one beat after the start.

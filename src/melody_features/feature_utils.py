@@ -74,7 +74,7 @@ def tempo_segments(tempo: float = 120.0, tempo_changes: TempoChanges = None) -> 
     """
     if not tempo_changes:
         return [(0.0, float(tempo))]
-    changes = sorted((float(t), float(bpm)) for t, bpm in tempo_changes)
+    changes = sorted(((float(t), float(bpm)) for t, bpm in tempo_changes), key=lambda c: c[0])
     if changes[0][0] > 0.0:
         changes.insert(0, (0.0, changes[0][1]))
     segments: list[tuple[float, float]] = []
@@ -163,6 +163,8 @@ def _get_durations(
                 durations.append(float(end - start) * (segments[segment][1] / 60.0))
             else:
                 durations.append(beat_end - beat_start)
-        return durations
+        # Converting through the tempo map leaves equal durations a few ulps
+        # apart; round so that set(), mode and ratio == 1.0 see them as equal.
+        return [round(d, 9) for d in durations]
     except (TypeError, ValueError):
         return []
