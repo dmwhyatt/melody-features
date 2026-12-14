@@ -112,6 +112,33 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   fifths from #13) instead of reading the MIDI file again, so melodies built
   in memory with a key signature use it too.
 - Tonality features of an empty melody no longer raise.
+- FANTASTIC m-types (#10, #40): interval classes keep their direction and
+  group major and minor variants, as in the technical report, and n-grams
+  never cross a phrase boundary (Peter Harrison's PR #10). Each m-type pairs
+  an interval with the ratio of the durations of the two notes it joins; a
+  note's duration runs to the next onset, so a rest extends the note before
+  it. The m-type and corpus features change for every melody.
+- The m-type statistics are computed per n-gram order and then averaged, as
+  the technical report defines them; entropy is normalised by `log2(N)`
+  (#23, #24).
+- Corpus statistics store each n-gram's total count and `sum(tf log2 tf)`, so
+  the global weights are exact; an n-gram missing from the corpus has a
+  global weight of 1 (#19). The corpus features count corpus melodies that
+  contain at least one n-gram.
+- Interpolation contour of 3- and 4-note melodies no longer raises (#44).
+  Its global direction is the sign of last pitch minus first pitch, which is
+  what the sum of gradients is up to rounding, so it no longer flips between
+  platforms.
+- `pitch_entropy`, `interval_entropy` and `duration_entropy` are normalised
+  by log2 of FANTASTIC's alphabet sizes (24, 23 and 24), giving values
+  between 0 and 1 as in FANTASTIC.
+- `tonal_spike` is the largest key correlation divided by the sum of the
+  positive correlations, as in FANTASTIC; it divided by the sum of all of
+  them.
+- The Huron contour compares the first and last notes with the unweighted
+  mean of the notes in between. The polynomial contour selects powers by
+  stepwise BIC in both directions, as FANTASTIC does, and a melody on one
+  pitch gives zeros. The step contour reads durations from the tempo map.
 
 ### Added
 
@@ -133,11 +160,26 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   - `return_empty_dataframe=True`: an empty DataFrame instead of None when
     nothing can be analysed.
   - `scalars_only=True`: leave out dict, list and array columns.
+- `fantastic_parity=True` in `get_all_features` and the FANTASTIC feature
+  functions reproduces FANTASTIC 1.0's R code, quirks included: phrases of 3
+  to 23 notes only, summary features averaged over phrases, and the R code's
+  lexical statistics. Checked against the R code on 29 reference
+  melodies (`tests/fantastic_reference`). By default the documented
+  definitions are used over the whole melody.
+- Corpus features `df_mean_entropy`, `df_mean_productivity`,
+  `df_simpsons_d`, `df_yules_k`, `df_sichels_s`, `df_honores_h`,
+  `tfidf_mean_entropy`, `tfidf_yules_k` and `tfidf_simpsons_d`, completing
+  FANTASTIC's 20 m-type corpus features.
 - Output columns are the union of the features any melody returned, so a
   melody that fails no longer decides the columns, and the first melody is
   no longer computed twice (#21, #41).
 
 ### Changed
+
+- Corpus statistics are in format 2. Cached statistics in an older format,
+  or built from a corpus whose files have changed (by name or content), are
+  rebuilt rather than reused; precomputed statistics files must be rebuilt
+  with `make_corpus_stats` (D17). Cache files are written atomically.
 
 - `key_estimation` defaults to `"always_infer"` instead of
   `"infer_if_necessary"`: MIDI key signatures are often placeholders (every

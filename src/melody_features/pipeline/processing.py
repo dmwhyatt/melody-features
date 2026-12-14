@@ -191,6 +191,17 @@ def process_melody(args):
         "complexity_features": {**complexity_features, **lexical_diversity_features},
     }
 
+    if fantastic_parity:
+        # FANTASTIC's R code averages these features over phrases (D15).
+        from melody_features.algorithms.fantastic import (
+            apply_fantastic_summary,
+            fantastic_melody_summary,
+        )
+
+        summary = fantastic_melody_summary(mel, phrase_gap=phrase_gap)
+        for category, category_features in melody_features.items():
+            apply_fantastic_summary(category_features, summary, category)
+
     if corpus_stats:
         start = time.time()
         melody_features["corpus_features"] = features_module.get_corpus_features(

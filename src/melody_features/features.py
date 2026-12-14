@@ -1025,6 +1025,16 @@ def _compute_features_by_source(
             logger.warning(f"Could not compute {name}: {e}")
             continue
 
+    if source == "fantastic" and fantastic_parity:
+        from melody_features.algorithms.fantastic import (
+            apply_fantastic_summary,
+            fantastic_melody_summary,
+        )
+
+        apply_fantastic_summary(
+            computed_features, fantastic_melody_summary(melody, phrase_gap=phrase_gap)
+        )
+
     return computed_features
 
 def get_all_features(
