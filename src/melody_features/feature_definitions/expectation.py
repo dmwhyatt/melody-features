@@ -10,7 +10,7 @@ from ..algorithms.meter_estimation import melodic_accent as _melodic_accent
 from ..algorithms.narmour import (
     closure,
     intervallic_difference,
-    narmour_scalar,
+    narmour_mean,
     proximity,
     registral_direction,
     registral_return,
@@ -19,6 +19,7 @@ from ..core.representations import Melody
 from ..feature_utils import mean_and_std, population_mean_and_std
 from ..algorithms.melodic_attraction import melodic_attraction_vector
 from ..algorithms.mobility import mobility_vector
+from ..utils.stats import finite_values
 
 
 __all__ = [
@@ -91,18 +92,20 @@ def _get_key_distances() -> dict[str, int]:
         "b": 11, "cb": 11,
     }
 
-@idyom
 @midi_toolbox
 @pitch
 @expectation
-def narmour_registral_direction(pitches: list[int]) -> int:
-    """Narmour registral-direction score for the final three notes.
+def narmour_registral_direction(pitches: list[int]) -> float:
+    """Mean Narmour registral-direction score over the melody.
 
-    The last three pitches define an implicative interval followed by a realized
-    interval. This feature returns `1` when a large implicative interval (greater
-    than a tritone) is followed by a change of direction, or when a small
-    implicative interval (smaller than a tritone) continues in the same direction.
-    It returns `0` otherwise.
+    Each group of three notes is scored as in MIDI Toolbox's `narmour.m`: an
+    implicative interval larger than a tritone scores `1` when the next
+    interval changes direction and `-1` when it continues, and `0` otherwise.
+    MIDI Toolbox compares the signed interval, so only ascending leaps score.
+    The feature is the mean of these scores over every three-note group.
+
+    Melodies with fewer than three notes score `0.0`. Before 1.4.0 this
+    feature reported only the final three notes.
 
     Parameters
     ----------
@@ -111,27 +114,28 @@ def narmour_registral_direction(pitches: list[int]) -> int:
 
     Returns
     -------
-    int
-        Narmour registral direction score (0 or 1)
+    float
+        Mean score over all three-note groups
 
     Citation
     --------
-    Narmour (1990)
+    Narmour (1990); Eerola & Toiviainen (2004), MIDI Toolbox `narmour.m`
     """
-    return float(narmour_scalar(pitches, "rd"))
+    return narmour_mean(pitches, "rd")
 
-@idyom
 @midi_toolbox
 @pitch
 @expectation
-def narmour_proximity(pitches: list[int]) -> int:
-    """Narmour proximity score for the final melodic interval.
+def narmour_proximity(pitches: list[int]) -> float:
+    """Mean Narmour proximity over the melody.
 
-    Proximity rewards small realized intervals. It is calculated as `6 - d`,
-    where `d` is the absolute semitone distance between the final two notes, and
-    is clipped at `0` for intervals of a tritone or larger. Unisons therefore
-    receive `6`, whole tones receive `4`, perfect fourths receive `1`, and
-    perfect fifths receive `0`.
+    Each group of three notes is scored as in MIDI Toolbox's `narmour.m`,
+    which reports the size in semitones of the realised (second) interval:
+    smaller values mean more proximate continuations. The feature is the
+    mean over every three-note group.
+
+    Melodies with fewer than three notes score `0.0`. Before 1.4.0 this
+    feature reported only the final three notes.
 
     Parameters
     ----------
@@ -140,26 +144,28 @@ def narmour_proximity(pitches: list[int]) -> int:
 
     Returns
     -------
-    int
-        Narmour proximity score (0 to 6)
+    float
+        Mean score over all three-note groups
 
     Citation
     --------
-    Narmour (1990)
+    Narmour (1990); Eerola & Toiviainen (2004), MIDI Toolbox `narmour.m`
     """
-    return float(narmour_scalar(pitches, "pr"))
+    return narmour_mean(pitches, "pr")
 
-@idyom
 @midi_toolbox
 @pitch
 @expectation
-def narmour_closure(pitches: list[int]) -> int:
-    """Narmour closure score for the final three-note pattern.
+def narmour_closure(pitches: list[int]) -> float:
+    """Mean Narmour closure score over the melody.
 
-    The last three pitches define two successive intervals. One point is awarded
-    when the second interval changes direction relative to the first. A second
-    point is awarded when the second interval is at least two semitones smaller
-    than the first in absolute size. The resulting score ranges from `0` to `2`.
+    Each group of three notes is scored as in MIDI Toolbox's `narmour.m`:
+    closure is signalled by a change of direction and by the second interval
+    being smaller than the first, giving a score from `0` to `2`. The feature
+    is the mean over every three-note group.
+
+    Melodies with fewer than three notes score `0.0`. Before 1.4.0 this
+    feature reported only the final three notes.
 
     Parameters
     ----------
@@ -168,27 +174,27 @@ def narmour_closure(pitches: list[int]) -> int:
 
     Returns
     -------
-    int
-        Narmour closure score (0 to 2)
+    float
+        Mean score over all three-note groups
 
     Citation
     --------
-    Narmour (1990)
+    Narmour (1990); Eerola & Toiviainen (2004), MIDI Toolbox `narmour.m`
     """
-    return float(narmour_scalar(pitches, "cl"))
+    return narmour_mean(pitches, "cl")
 
-@idyom
 @midi_toolbox
 @pitch
 @expectation
-def narmour_registral_return(pitches: list[int]) -> int:
-    """Narmour registral-return score for the final three-note pattern.
+def narmour_registral_return(pitches: list[int]) -> float:
+    """Mean Narmour registral-return score over the melody.
 
-    Registral return measures whether the last three notes move away from a pitch
-    and then return toward it. The contour must change direction and neither
-    interval may be a repeated note. An exact return to the first pitch scores
-    `3`; returning within one semitone scores `2`; returning within two
-    semitones scores `1`; all other patterns score `0`.
+    Each group of three notes is scored as in MIDI Toolbox's `narmour.m`:
+    `1.5` when the third note returns to within two semitones of the first,
+    `0` otherwise. The feature is the mean over every three-note group.
+
+    Melodies with fewer than three notes score `0.0`. Before 1.4.0 this
+    feature reported only the final three notes.
 
     Parameters
     ----------
@@ -197,29 +203,28 @@ def narmour_registral_return(pitches: list[int]) -> int:
 
     Returns
     -------
-    int
-        Narmour registral return score (0 to 3)
+    float
+        Mean score over all three-note groups
 
     Citation
     --------
-    Narmour (1990)
+    Narmour (1990); Eerola & Toiviainen (2004), MIDI Toolbox `narmour.m`
     """
-    return float(narmour_scalar(pitches, "rr"))
+    return narmour_mean(pitches, "rr")
 
-@idyom
 @midi_toolbox
 @pitch
 @expectation
-def narmour_intervallic_difference(pitches: list[int]) -> int:
-    """Narmour intervallic-difference score for the final three notes.
+def narmour_intervallic_difference(pitches: list[int]) -> float:
+    """Mean Narmour intervallic-difference score over the melody.
 
-    The last three pitches define an implicative interval followed by a realized
-    interval. If the implicative interval is large (greater than a tritone), this
-    feature returns `1` when the realized interval is sufficiently smaller: at
-    least three semitones smaller in the same direction, or at least two semitones
-    smaller after a direction change. If the implicative interval is small (smaller
-    than a tritone), it returns `1` when the realized interval is similar in size,
-    within the same margins. Otherwise it returns `0`.
+    Each group of three notes is scored as in MIDI Toolbox's `narmour.m`:
+    `1` when a small implicative interval (under a tritone) is followed by
+    one of similar size, or a large one by a smaller one, and `0` otherwise.
+    The feature is the mean over every three-note group.
+
+    Melodies with fewer than three notes score `0.0`. Before 1.4.0 this
+    feature reported only the final three notes.
 
     Parameters
     ----------
@@ -228,14 +233,14 @@ def narmour_intervallic_difference(pitches: list[int]) -> int:
 
     Returns
     -------
-    int
-        Narmour intervallic difference score (0 or 1)
+    float
+        Mean score over all three-note groups
 
     Citation
     --------
-    Narmour (1990)
+    Narmour (1990); Eerola & Toiviainen (2004), MIDI Toolbox `narmour.m`
     """
-    return float(narmour_scalar(pitches, "id"))
+    return narmour_mean(pitches, "id")
 
 def get_narmour_features(melody: Melody) -> Dict:
     """Calculate Narmour's implication-realization features.
@@ -347,7 +352,9 @@ def mobility(pitches: list[int]) -> list[float]:
 @expectation
 def mean_mobility(pitches: list[int]) -> float:
     """
-    The arithmetic mean of the `mobility` values across all notes.
+    The arithmetic mean of the finite `mobility` values across all notes.
+    Notes where mobility is undefined (NaN, as after a repeated opening
+    pitch) are left out; NaN only when no note has a finite value.
     
     Parameters
     ----------
@@ -359,7 +366,7 @@ def mean_mobility(pitches: list[int]) -> float:
     float
         Mean mobility value
     """
-    values = mobility(pitches)
+    values = finite_values(mobility(pitches))
     if not values:
         return float("nan")
     mean, _ = mean_and_std(values)
@@ -370,7 +377,8 @@ def mean_mobility(pitches: list[int]) -> float:
 @expectation
 def mobility_std(pitches: list[int]) -> float:
     """
-    The standard deviation of the `mobility` values across all notes.
+    The sample standard deviation of the finite `mobility` values across
+    all notes. Undefined (NaN) values are left out, as in `mean_mobility`.
     
     Parameters
     ----------
@@ -382,7 +390,7 @@ def mobility_std(pitches: list[int]) -> float:
     float
         Standard deviation of mobility values
     """
-    values = mobility(pitches)
+    values = finite_values(mobility(pitches))
     if not values:
         return float("nan")
     _, std = mean_and_std(values)
@@ -439,7 +447,7 @@ def mean_melodic_attraction(
 def melodic_attraction_std(
     pitches: list[int], starts: list[float], ends: list[float]
 ) -> float:
-    """The population standard deviation of Lerdahl melodic-attraction values."""
+    """The sample standard deviation (n - 1) of Lerdahl melodic-attraction values."""
     _, std = mean_and_std(melodic_attraction(pitches, starts, ends))
     return std
 
@@ -589,6 +597,12 @@ def compltrans(melody: Melody) -> float:
     """The melodic originality measure, according to Simonton (1984).
     Calculated based on 2nd order pitch-class distribution derived from 15,618 classical music themes.
     Higher values indicate higher melodic originality (less predictable transitions).
+
+    The value matches MIDI Toolbox's `compltrans.m` exactly and, like it, is
+    not transposition-invariant: Simonton's table was built from themes
+    transposed to C, so a C major scale scores 5.12 and an F major scale 5.80.
+    For comparisons across keys, transpose melodies to C (major) or C minor
+    first, for example by subtracting the `referent` from every pitch.
     
     Parameters
     ----------

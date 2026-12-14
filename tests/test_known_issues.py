@@ -380,18 +380,15 @@ def test_24_simpsons_d_is_a_probability():
 # --- Feature definitions -----------------------------------------------------
 
 
-@known_issue(20)
 def test_20_ivdirdist1_keeps_descending_biases():
     assert F.ivdirdist1([64, 62, 60], [0, 0.5, 1], [0.5, 1, 1.5]) == {2: -1.0}
 
 
-@known_issue(25)
 def test_25_histogram_keeps_every_observation():
     histogram = F.ioi_histogram([0, 0.5, 1.0001, 1.5003])
     assert sum(histogram.values()) == 3
 
 
-@known_issue(26)
 def test_26_compound_leaps_are_not_conjunct():
     melody = Melody.from_notes([60, 74, 88], [0, 0.5, 1], [0.5, 1, 1.5])
     melody.midi_data["key_signature_info"] = {
@@ -399,9 +396,9 @@ def test_26_compound_leaps_are_not_conjunct():
         "first_key_signature": ("C", "major"),
     }
     # Both steps are 14-semitone leaps, so there is no multi-note passage.
-    # Whether a lone note counts as 0 or 1 is decided in the fix.
-    assert F.longest_conjunct_scalar_passage(melody) <= 1
-    assert F.longest_monotonic_conjunct_scalar_passage(melody) <= 1
+    # A lone note is not a passage: both functions report 0 (D14).
+    assert F.longest_conjunct_scalar_passage(melody) == 0
+    assert F.longest_monotonic_conjunct_scalar_passage(melody) == 0
 
 
 @known_issue(27)
@@ -431,7 +428,6 @@ def test_38_syncopicity_of_on_beat_notes_is_zero():
     assert call("syncopicity", mel(SCALE)) == 0
 
 
-@known_issue(38)
 def test_38_narmour_features_summarise_the_whole_melody():
     # The two melodies differ only in their first three notes.
     a = call("narmour_proximity", mel(TWINKLE))
@@ -439,7 +435,6 @@ def test_38_narmour_features_summarise_the_whole_melody():
     assert a != b
 
 
-@known_issue(38)
 def test_38_mobility_with_repeated_opening_pitch():
     assert len(call("mobility", mel([60, 60, 62, 64]))) > 0
 

@@ -443,13 +443,14 @@ from pathlib import Path
 import glob
 import logging
 import time
-from random import choices
 from typing import Dict, List, Optional, Tuple, Union, Literal, Any
 
 import mido
 import numpy as np
 import pandas as pd
 import scipy
+import scipy.special
+import scipy.stats
 from functools import lru_cache
 from natsort import natsorted
 from tqdm import tqdm
@@ -639,9 +640,15 @@ def get_pitch_class_features(melody: Melody) -> Dict:
 @novel
 def temperley_likelihood(pitches: list[int]) -> float:
     """
-    The likelihood of a melody using Bayesian reasoning,
-    according to David Temperley's model
+    The log-likelihood of a melody under David Temperley's Bayesian pitch model
     (http://davidtemperley.com/wp-content/uploads/2015/11/temperley-cs08.pdf).
+
+    Each note after the first is scored by a range profile centred on the
+    melody's central pitch, a proximity profile centred on the previous note
+    and a major or minor key profile. The central pitch is integrated out
+    over its prior rather than sampled, so the result is deterministic, and
+    probabilities are combined in log space, so long melodies do not
+    underflow to 0 (#38).
 
     Parameters
     ----------
@@ -651,71 +658,43 @@ def temperley_likelihood(pitches: list[int]) -> float:
     Returns
     -------
     float
-        Likelihood of the melody using Bayesian reasoning
+        Natural-log likelihood of the melody (0.0 for fewer than two notes).
+        Before 1.4.0 this returned a raw probability from one random draw of
+        the central pitch.
     """
-    # represent all possible notes as int
+    if len(pitches) < 2:
+        return 0.0
+
     notes_ints = np.arange(0, 120, 1)
-
-    # Calculate central pitch profile
-    central_pitch_profile = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
-    central_pitch = choices(notes_ints, central_pitch_profile)
-    range_profile = scipy.stats.norm.pdf(
-        notes_ints, loc=central_pitch, scale=np.sqrt(23.0)
+    key_profile = np.array(
+        [0.184, 0.001, 0.155, 0.003, 0.191, 0.109, 0.005, 0.214, 0.001, 0.078, 0.004, 0.055]
+        if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]
+        else [0.192, 0.005, 0.149, 0.179, 0.002, 0.144, 0.002, 0.201, 0.038, 0.012, 0.053, 0.022]
     )
+    key_profile = np.tile(key_profile, 10)
 
-    # Get key probabilities
-    rpk_major = [
-        0.184,
-        0.001,
-        0.155,
-        0.003,
-        0.191,
-        0.109,
-        0.005,
-        0.214,
-        0.001,
-        0.078,
-        0.004,
-        0.055,
-    ] * 10
-    rpk_minor = [
-        0.192,
-        0.005,
-        0.149,
-        0.179,
-        0.002,
-        0.144,
-        0.002,
-        0.201,
-        0.038,
-        0.012,
-        0.053,
-        0.022,
-    ] * 10
+    central_prior = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
+    central_prior = central_prior / central_prior.sum()
+    keep = central_prior > 0
+    centrals = notes_ints[keep]
 
-    # Calculate total probability
-    total_prob = 1.0
-    for i in range(1, len(pitches)):
-        # Calculate proximity profile centered on previous note
-        prox_profile = scipy.stats.norm.pdf(
-            notes_ints, loc=pitches[i - 1], scale=np.sqrt(10)
-        )
-        rp = range_profile * prox_profile
+    # range_profiles[c, x]: range profile for central pitch c at pitch x.
+    range_profiles = scipy.stats.norm.pdf(
+        notes_ints[None, :], loc=centrals[:, None], scale=np.sqrt(23.0)
+    )
+    previous = np.asarray(pitches[:-1], dtype=float)
+    current = np.asarray(pitches[1:], dtype=int)
+    # prox_key[i, x]: proximity to note i times the key profile, at pitch x.
+    prox_key = scipy.stats.norm.pdf(
+        notes_ints[None, :], loc=previous[:, None], scale=np.sqrt(10)
+    ) * key_profile[None, :]
 
-        # Apply key profile based on major/minor
-        if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]:
-            rpk = rp * rpk_major
-        else:
-            rpk = rp * rpk_minor
-
-        # Normalize probabilities
-        rpk_normed = rpk / np.sum(rpk)
-
-        # Get probability of current note
-        note_prob = rpk_normed[pitches[i]]
-        total_prob *= note_prob
-
-    return total_prob
+    # log P(note i+1 | central c) = log(range * prox * key at the note) - log(normaliser)
+    numerators = range_profiles[:, current] * prox_key[np.arange(len(current)), current][None, :]
+    normalisers = range_profiles @ prox_key.T
+    with np.errstate(divide="ignore"):
+        log_given_central = np.log(numerators).sum(axis=1) - np.log(normalisers).sum(axis=1)
+    return float(scipy.special.logsumexp(log_given_central + np.log(central_prior[keep])))
 
 def get_complexity_features(
     melody: Melody, phrase_gap: float = 1.5, max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER

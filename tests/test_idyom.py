@@ -554,7 +554,9 @@ class TestKeyEstimationStrategies:
                         break
 
                 assert estimated_key is not None, "Should have key signature (estimated from pitch content)"
-                assert estimated_key.lower() == "d", f"Estimated key should be D major, got: {estimated_key}"
+                # Duration-weighted Krumhansl-Schmuckler (#38) gives G major, the
+                # file's own key; counting notes instead gave D major.
+                assert estimated_key.lower() == "g", f"Estimated key should be G major, got: {estimated_key}"
 
     def test_infer_if_necessary_preserves_existing(self):
         """Test infer_if_necessary strategy preserves existing key signatures."""
