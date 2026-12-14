@@ -18,7 +18,7 @@ class PolynomialContour:
     Then, a polynomial model is fit, seeking to predict the pitch values from
     a least squares regression of the centred onset times.
     Finally, the best model is selected using Bayes' Information Criterion,
-    stepwise and in a backwards direction.
+    stepwise in both directions (as `stepAIC` does in FANTASTIC).
 
     The final output is the coefficients of the first three non-constant terms,
     i.e. [c1, c2, c3] from p = c0 + c1t + c2t^2 + c3t^3.
@@ -56,7 +56,9 @@ class PolynomialContour:
     [-1.501482..., -0.266153..., 0.122057...]
     """
 
-    def __init__(self, melody: Melody):
+    MAX_DEGREE = 11
+
+    def __init__(self, melody: Melody, parity: bool = False):
         """Initialize the polynomial contour using a Melody object and calculate
         the Polynomial Contour coefficients. Only the first three non-constant coefficients
         are returned, as the constant term is not used in the FANTASTIC toolbox. It is
@@ -69,6 +71,7 @@ class PolynomialContour:
             The melody object containing the melody to analyze.
         """
         self.melody = melody
+        self.parity = parity
         onsets, pitches = self.get_onsets_and_pitches(melody)
         self._coefficients = self.calculate_coefficients(onsets, pitches)
 
@@ -112,17 +115,20 @@ class PolynomialContour:
         """
         if len(onsets) <= 1:
             return [0.0, 0.0, 0.0]
+        # A melody on one pitch has no contour: FANTASTIC returns zeros, and a
+        # fit would only return rounding noise (#44).
+        if len(set(pitches)) == 1:
+            return [0.0, 0.0, 0.0]
+        # FANTASTIC: no polynomial for phrases longer than 30 seconds.
+        if self.parity and onsets[-1] - onsets[0] > 30:
+            return [float("nan")] * 3
 
-        # Center onset times
         centered_onsets = self.center_onset_times(onsets)
-
-        # Calculate polynomial degree with a reasonable maximum to prevent exponential blowup
-        m = min(len(onsets) // 2, 6)  # Cap at degree 6 to prevent hanging
-
-        # Select best model using BIC
+        # FANTASTIC fits powers 1 to n/2 (at least 2) and reads coefficients
+        # up to power 11, the most a 23-note phrase allows.
+        m = min(max(2, len(onsets) // 2), self.MAX_DEGREE)
         coefficients = self.select_model(centered_onsets, pitches, m)
-        coefficients = [float(c) for c in coefficients]
-        return coefficients
+        return [float(c) for c in coefficients]
 
     def get_onsets_and_pitches(self, melody: Melody) -> tuple[list[float], list[int]]:
         """Extract onset times and pitches from a Melody object.
@@ -208,9 +214,12 @@ class PolynomialContour:
     def select_model(
         self, centered_onsets: list[float], pitches: list[int], m: int
     ) -> list[float]:
-        """Select the best polynomial model using BIC in a step-wise backwards fashion.
-        Tests polynomials of decreasing degree and selects the one with the best BIC.
-        The max degree is the same as `m` in the fit_polynomial method.
+        """Select powers of onset time by stepwise BIC, in both directions.
+
+        Starts from the model with powers 1 to `m` and, like R's
+        `MASS::stepAIC(direction = "both", k = log(n))` used by FANTASTIC,
+        repeatedly removes or adds the one power that lowers the BIC most,
+        stopping when no change lowers it. The intercept is always kept.
 
         Parameters
         ----------
@@ -226,102 +235,58 @@ class PolynomialContour:
         list[float]
             The coefficients [c1, c2, c3] of the selected polynomial model
         """
-        max_degree = m
-        pitches_array = np.array(pitches, dtype=float)
-        x_full = np.array(
-            [[t**i for i in range(max_degree + 1)] for t in centered_onsets]
-        )
-
-        # Start with maximum degree model
-        best_fit = self.fit_polynomial(centered_onsets, pitches, m)
-        best_coeffs = np.array(best_fit)
-        best_bic = self._calculate_bic(best_coeffs, x_full, pitches_array)
-
-        # Use a more efficient stepwise approach instead of trying all combinations
-        current_coeffs = best_coeffs.copy()
-        current_bic = best_bic
-        
-        # Try removing each polynomial term one at a time (backwards selection)
-        for degree_to_remove in range(max_degree, 0, -1):
-            if current_coeffs[degree_to_remove] != 0:  # Only try removing non-zero terms
-                # Create a model without this degree
-                test_degrees = [j for j in range(1, max_degree + 1) 
-                              if j != degree_to_remove and current_coeffs[j] != 0]
-                
-                if not test_degrees:  # Skip if this would leave only constant term
-                    continue
-                
-                # Create design matrix for this combination
-                x = np.ones((len(centered_onsets), len(test_degrees) + 1))
-                for j, degree in enumerate(test_degrees):
-                    x[:, j + 1] = [t**degree for t in centered_onsets]
-
-                try:
-                    # Fit model with this combination of degrees
-                    coeffs = np.linalg.lstsq(x, pitches_array, rcond=None)[0]
-
-                    # Create a full coefficient array with zeros for missing degrees
-                    test_coeffs = np.zeros(max_degree + 1)
-                    test_coeffs[0] = coeffs[0]  # Constant term
-
-                    # Fill in the coefficients for the included degrees
-                    for j, degree in enumerate(test_degrees):
-                        test_coeffs[degree] = coeffs[j + 1]
-
-                    # Calculate BIC
-                    bic = self._calculate_bic(test_coeffs, x_full, pitches_array)
-
-                    # Keep simpler model if BIC improves
-                    if bic < current_bic:
-                        current_coeffs = test_coeffs
-                        current_bic = bic
-                        
-                except (np.linalg.LinAlgError, ValueError):
-                    # Skip this combination if fitting fails
-                    continue
-        
-        best_coeffs = current_coeffs
-
-        # Safely extract coefficients, padding with zeros if needed
-        coeffs = [0.0, 0.0, 0.0]
-        for i in range(1, min(4, len(best_coeffs))):
-            coeffs[i-1] = float(best_coeffs[i])
-        
-        return coeffs  # Return c1, c2, c3 coefficients
-
-    def _calculate_bic(
-        self, coeffs: list[float], x: np.ndarray, y: np.ndarray
-    ) -> float:
-        """Helper method to calculate BIC for a set of coefficients.
-        This emulates the FANTASTIC toolbox implementation, which uses stepAIC from the `MASS`
-        package in R. As such, it counts only non-zero coefficients as parameters.
-
-        Parameters
-        ----------
-        coeffs : list[float]
-            List of coefficients
-        x : np.ndarray
-            Predictor matrix
-        y : np.ndarray
-            Response vector
-
-        Returns
-        -------
-        float
-            BIC value
-        """
-        predictions = np.dot(x, coeffs)
-        residuals = predictions - y
-        rss = np.sum(residuals**2)
+        t = np.asarray(centered_onsets, dtype=float)
+        y = np.asarray(pitches, dtype=float)
         n = len(y)
+        # Fit on onsets scaled to [-1, 1] for numerical stability; the
+        # coefficient of t**k is then b_k / scale**k. Scaling does not change
+        # any model's residuals, so it does not change the selection.
+        scale = float(np.max(np.abs(t))) or 1.0
+        u = t / scale
+        powers = {k: u**k for k in range(1, m + 1)}
 
-        # Count only non-zero coefficients as parameters
-        n_params = np.sum(np.abs(coeffs) > 1e-10)
+        cache: dict = {}
 
-        # A perfect fit (rss == 0) makes log(rss / n) -> -inf; this is a
-        # legitimate BIC value (perfect fit is maximally preferred), not an error.
-        with np.errstate(divide="ignore"):
-            return n * np.log(rss / n) + n_params * np.log(n)
+        def fit(terms: frozenset):
+            if terms not in cache:
+                ordered = sorted(terms)
+                x = np.column_stack([np.ones(n)] + [powers[k] for k in ordered])
+                coeffs, _, rank, _ = np.linalg.lstsq(x, y, rcond=None)
+                rss = float(np.sum((y - x @ coeffs) ** 2))
+                cache[terms] = (self._calculate_bic(rss, n, rank), ordered, coeffs)
+            return cache[terms]
+
+        current = frozenset(range(1, m + 1))
+        current_bic = fit(current)[0]
+        while True:
+            candidates = [current - {k} for k in current]
+            candidates += [current | {k} for k in range(1, m + 1) if k not in current]
+            if not candidates:
+                break
+            best = min(candidates, key=lambda terms: (fit(terms)[0], sorted(terms)))
+            if fit(best)[0] < current_bic:
+                current, current_bic = best, fit(best)[0]
+            else:
+                break
+
+        _, ordered, coeffs = fit(current)
+        result = [0.0, 0.0, 0.0]
+        for k, b in zip(ordered, coeffs[1:]):
+            if k <= 3:
+                result[k - 1] = float(b / scale**k)
+        return result
+
+    @staticmethod
+    def _calculate_bic(rss: float, n: int, n_params: int) -> float:
+        """BIC as computed by R's `extractAIC` for a linear model with `k = log(n)`.
+
+        `n * log(RSS / n) + log(n) * p`, where `p` counts the fitted
+        coefficients, intercept included. The residual sum of squares is
+        floored at `n * 1e-12`, so that a model that fits exactly does not
+        score minus infinity and a simpler exact model can still be preferred.
+        """
+        rss = max(rss, n * 1e-12)
+        return n * np.log(rss / n) + n_params * np.log(n)
 
 
 def polynomial_contour_coefficients(melody: Melody) -> list[float]:

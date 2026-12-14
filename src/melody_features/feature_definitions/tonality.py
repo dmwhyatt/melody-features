@@ -301,30 +301,35 @@ def tonal_spike(
     starts: Optional[list[float]] = None,
     ends: Optional[list[float]] = None,
 ) -> float:
-    """The ratio between the highest key correlation and the sum of all other correlations.
+    """The highest key correlation divided by the sum of all positive key correlations.
+
+    As in FANTASTIC, the sum includes the highest correlation itself, so the
+    value lies in (0, 1]: 1 when only one key correlates positively, and
+    smaller when the positive correlation is spread over many keys (#44).
 
     Parameters
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    starts, ends : list[float], optional
+        Note onsets and offsets. When given, pitch classes are weighted by
+        duration; otherwise each note counts once.
 
     Returns
     -------
     float
-        Ratio between highest correlation value and sum of all others.
-        Returns `0.0` when top/other correlations are unavailable or near-zero.
+        Highest correlation divided by the sum of the positive correlations.
+        Returns `0.0` when no key correlates positively.
     """
     correlations = _tonality_vector(pitches, starts, ends)
 
-    # Get highest correlation and sum of rest
-    top_corr = abs(correlations[0][1])
-    other_sum = sum(abs(corr[1]) for corr in correlations[1:])
+    top_corr = max(corr for _, corr in correlations)
+    positive_sum = sum(corr for _, corr in correlations if corr > 0)
 
-    # Avoid division by zero
-    if top_corr <= 0 or other_sum <= 0:
+    if top_corr <= 0 or positive_sum <= 0:
         return 0.0
 
-    return top_corr / other_sum
+    return top_corr / positive_sum
 
 @idyom
 @tonality

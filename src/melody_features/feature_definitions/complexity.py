@@ -1,5 +1,6 @@
 """Complexity feature definitions."""
 
+import math
 from functools import lru_cache
 from typing import NamedTuple, Optional
 
@@ -64,11 +65,20 @@ __all__ = [
 ]
 
 
+# FANTASTIC divides its entropies by log2 of the longest phrase it analyses
+# (`phr.length.limits[2]`, 24 notes; 23 intervals).
+FANTASTIC_ALPHABET_SIZE = 24
+
+
 @fantastic
 @complexity
 @pitch
 def pitch_entropy(pitches: list[int]) -> float:
-    """The zeroth-order base-2 entropy of the pitch distribution.
+    """The normalised zeroth-order entropy of the pitch distribution.
+
+    The base-2 Shannon entropy of the pitches, divided by ``log2(24)``, as in
+    FANTASTIC (24 is its longest phrase, so the most distinct pitches a phrase
+    can hold).
 
     Parameters
     ----------
@@ -78,9 +88,9 @@ def pitch_entropy(pitches: list[int]) -> float:
     Returns
     -------
     float
-        Shannon entropy of pitch distribution
+        Normalised Shannon entropy of the pitch distribution
     """
-    return float(shannon_entropy(pitches))
+    return float(shannon_entropy(pitches)) / math.log2(FANTASTIC_ALPHABET_SIZE)
 
 _KK_MAJ_PROFILE = np.array(
     [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
@@ -149,20 +159,32 @@ def interval_entropy(pitches: list[int]) -> float:
     Returns
     -------
     float
-        Shannon entropy of signed melodic intervals (in semitones).
+        Shannon entropy of signed melodic intervals (in semitones), divided by
+        ``log2(23)`` as in FANTASTIC.
 
     Note
     -----
     Uses signed intervals rather than absolute interval sizes,
     consistent with FANTASTIC implementation.
     """
-    return float(shannon_entropy(pitch_interval(pitches)))
+    return float(shannon_entropy(pitch_interval(pitches))) / math.log2(
+        FANTASTIC_ALPHABET_SIZE - 1
+    )
 
 @fantastic
 @rhythm
 @complexity
-def duration_entropy(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
-    """The zeroth-order base-2 entropy of the duration distribution in quarter notes.
+def duration_entropy(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+) -> float:
+    """The normalised zeroth-order entropy of the duration distribution.
+
+    The base-2 Shannon entropy of the note durations in quarter notes (under
+    the tempo map), divided by ``log2(24)`` as in FANTASTIC.
 
     Parameters
     ----------
@@ -174,12 +196,12 @@ def duration_entropy(starts: list[float], ends: list[float], tempo: float = 120.
     Returns
     -------
     float
-        Shannon entropy of note durations
+        Normalised Shannon entropy of note durations
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0.0
-    return float(shannon_entropy(durations))
+    return float(shannon_entropy(durations)) / math.log2(FANTASTIC_ALPHABET_SIZE)
 
 @midi_toolbox
 @rhythm

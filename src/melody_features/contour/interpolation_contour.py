@@ -20,7 +20,13 @@ class InterpolationContour:
     of values represents the gradient of the melody at evenly spaced points in time.
     """
 
-    def __init__(self, pitches: list[int], times: list[float], method: str = "amads"):
+    def __init__(
+        self,
+        pitches: list[int],
+        times: list[float],
+        method: str = "amads",
+        parity: bool = False,
+    ):
         """Initialize with pitch and time values.
 
         Parameters
@@ -32,6 +38,10 @@ class InterpolationContour:
         method : str, optional
             Method to use for contour calculation, either `"fantastic"` or `"amads"`.
             Defaults to `"amads"`.
+        parity : bool, optional
+            Take `global_direction` from the rounded gradient samples, as the
+            FANTASTIC R code does. By default it is the sign of the gradients
+            weighted by their exact durations (see `global_direction`).
 
         Raises
         ------
@@ -85,12 +95,20 @@ class InterpolationContour:
         self.times = times
         self.pitches = pitches
         self.method = method
+        self.parity = parity
         self._degenerate = len(pitches) < 2
         if self._degenerate:
             # No gradient without two notes: every feature is NaN (#21, #39).
             self.contour = [float("nan")]
             return
         self.contour = self.calculate_interpolation_contour(pitches, times, method)
+
+    @staticmethod
+    def _is_strict_extremum(pitches: list[int], i: int) -> bool:
+        """A note higher or lower than both neighbours."""
+        return (pitches[i] > pitches[i - 1] and pitches[i] > pitches[i + 1]) or (
+            pitches[i] < pitches[i - 1] and pitches[i] < pitches[i + 1]
+        )
 
     @staticmethod
     def _is_turning_point_fantastic(pitches: list[int], i: int) -> bool:
@@ -146,10 +164,11 @@ class InterpolationContour:
         candidate_points_pitch = [pitches[0]]  # Start with first pitch
         candidate_points_time = [times[0]]  # Start with first time
 
-        # Special case for very short melodies
+        # Melodies of 3 or 4 notes: FANTASTIC tests strict local extrema only,
+        # since the six-condition test reads two notes either side (#44).
         if len(pitches) in [3, 4]:
             for i in range(1, len(pitches) - 1):
-                if InterpolationContour._is_turning_point_fantastic(pitches, i):
+                if InterpolationContour._is_strict_extremum(pitches, i):
                     candidate_points_pitch.append(pitches[i])
                     candidate_points_time.append(times[i])
         else:
@@ -270,7 +289,10 @@ class InterpolationContour:
         Note
         ----
         This is a net direction metric. Opposing upward and downward sections can
-        cancel, resulting in `0` even when the contour is not flat. Defaults to the
+        cancel, resulting in `0` even when the contour is not flat. Gradients are
+        weighted by the exact duration of their segment, so the result is the
+        sign of the pitch change from the first note to the last; with
+        `parity=True` the rounded samples are summed, as in FANTASTIC. Defaults to the
         `"amads"` turning-point method (reversals), which is more robust for short
         melodies than the original FANTASTIC contour-extrema rules. Pass
         `method="fantastic"` for the original behaviour.
@@ -292,8 +314,17 @@ class InterpolationContour:
         >>> ic.global_direction
         -1
         """
-        total = sum(self.contour)
-        return int(np.sign(total)) if np.isfinite(total) else float("nan")
+        if self._degenerate:
+            return float("nan")
+        if self.parity:
+            total = sum(self.contour)
+            return int(np.sign(total)) if np.isfinite(total) else float("nan")
+        # Each gradient times its segment's duration is that segment's pitch
+        # change, so the exactly weighted sum is the change from the first
+        # note to the last (both methods interpolate between them). The sampled contour rounds each duration to
+        # 0.1 s, which can flip the sign of a sum that is zero in exact
+        # arithmetic (e.g. an arch-shaped melody) (#44).
+        return int(np.sign(self.pitches[-1] - self.pitches[0]))
 
     @property
     def mean_gradient(self) -> float:

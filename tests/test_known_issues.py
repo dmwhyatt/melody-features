@@ -418,11 +418,40 @@ def test_38_mobility_with_repeated_opening_pitch():
     assert len(call("mobility", mel([60, 60, 62, 64]))) > 0
 
 
-@known_issue(44, raises=IndexError)
-def test_44_fantastic_interpolation_contour_handles_three_notes():
+@pytest.mark.parametrize(
+    "pitches", [[60, 62, 62], [60, 62, 60], [60, 62, 62, 60], [62, 60, 64, 62]]
+)
+def test_44_fantastic_interpolation_contour_handles_three_and_four_notes(pitches):
     from melody_features.contour.interpolation_contour import InterpolationContour
 
-    InterpolationContour([60, 62, 62], [0, 0.5, 1], method="fantastic")
+    times = [i * 0.5 for i in range(len(pitches))]
+    contour = InterpolationContour(pitches, times, method="fantastic")
+    assert len(contour.contour) > 0
+
+
+def test_44_interpolation_direction_does_not_depend_on_rounding():
+    from melody_features.contour.interpolation_contour import InterpolationContour
+
+    # Twinkle is arch-shaped and ends where it starts: its exact direction is
+    # 0 at any note length. Summing samples rounded to 0.1 s gave 0 at 0.5 s
+    # per note and 1 at 0.25 s per note.
+    for dur in (0.5, 0.25, 0.3):
+        times = [i * dur for i in range(len(TWINKLE))]
+        for method in ("fantastic", "amads"):
+            assert InterpolationContour(TWINKLE, times, method=method).global_direction == 0
+
+
+def test_44_step_contour_rest_extends_previous_note():
+    # C (1 s), rest (3 s), G (1 s) is not the same as C (1 s), G (1 s) (D16).
+    with_rest = F.get_step_contour_features([60, 67], [0, 4], [1, 5])
+    without_rest = F.get_step_contour_features([60, 67, 67], [0, 1, 2], [1, 2, 3])
+    legato = F.get_step_contour_features([60, 67], [0, 1], [1, 2])
+    assert with_rest != legato
+    # Four seconds of C then one of G: the same as C, C, C, C, G.
+    assert with_rest == F.get_step_contour_features(
+        [60, 60, 60, 60, 67], [0, 1, 2, 3, 4], [1, 2, 3, 4, 5]
+    )
+    assert without_rest != with_rest
 
 
 # --- R boundary (melsim); needs R and the melsim package --------------------

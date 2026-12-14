@@ -10,14 +10,24 @@ from melody_features.core.representations import Melody
 from tests.helpers.melody import make_melody
 
 
-def test_interpolation_contour_defaults_to_amads_method():
-    pitches = [60, 62, 64, 62, 60]
-    starts = [0.0, 1.0, 2.0, 3.0, 4.0]
+def test_interpolation_contour_feature_defaults_to_fantastic_method():
+    # The FANTASTIC-labelled columns use FANTASTIC's turning points (#44).
+    pitches = [60, 62, 64, 62, 60, 65, 64]
+    starts = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
 
     default_features = get_interpolation_contour_features(pitches, starts)
+    fantastic = InterpolationContour(pitches, starts, method="fantastic")
     amads = InterpolationContour(pitches, starts, method="amads")
 
-    assert default_features == (
+    expected = (
+        fantastic.global_direction,
+        fantastic.mean_gradient,
+        fantastic.gradient_std,
+        fantastic.direction_changes,
+        fantastic.class_label,
+    )
+    assert default_features == expected
+    assert expected != (
         amads.global_direction,
         amads.mean_gradient,
         amads.gradient_std,
