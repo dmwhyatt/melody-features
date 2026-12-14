@@ -5,6 +5,38 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 
 ## [Unreleased]
 
+### Fixed
+
+- Tempo changes read from MIDI files have their times in seconds. They were
+  converted from ticks a second time, so every change after the start landed
+  within the first few milliseconds (#11).
+- Minor key signatures report their own number of sharps or flats (A minor
+  0, C minor −3), which tonal tension reads (#13).
+- `proportion_of_time_in_first_meter` is read from imported files; it was
+  always 0 because the importer stored it as `metric_stability` (#14). Data
+  saved with the old name is still read.
+- `Melody.from_notes(..., time_signature="6/8")` sets the meter (#15).
+- A tempo passed to `Melody(midi_data, tempo=...)` that differs from the
+  stored one replaces the tempo map and is kept in `midi_data`, so batch
+  processing no longer reverts it (#30).
+- Directory discovery finds `.MID`, `.MIDI` and other mixed-case
+  extensions (#33).
+- MIDI import (#37): drum tracks are skipped; with several pitched tracks
+  the first is used and a warning names it; `load_midi`/`import_midi` take
+  `track=` (index or name). Notes are ordered by onset. Overlaps of up to a
+  1/32 note (`max_legato_overlap`, in quarter notes) are trimmed instead of
+  making the file count as polyphonic; larger overlaps and notes that start
+  together are still rejected.
+- `Melody.from_notes` rejects pitches outside 0–127, durations that are not
+  positive, onsets before 0 or out of order, non-positive tempi and
+  malformed time signatures (#37).
+- The default tempo is 120 BPM everywhere; `Melody` used 100 (#38).
+
+### Added
+
+- `Melody.beat_starts` and `Melody.beat_ends`: note positions in quarter
+  notes, following the tempo map (#36). Features do not use them yet.
+
 ### Changed
 
 - Python 3.10 or later is now required; 3.9 reached end of life in
