@@ -14,6 +14,7 @@ import math
 from collections import Counter
 from numbers import Integral, Real
 import os
+import tempfile
 import multiprocessing as mp
 from importlib import resources
 from pathlib import Path
@@ -188,7 +189,9 @@ def corpus_fingerprint(directory: Union[str, os.PathLike]) -> str:
 
     Any added, removed, renamed or edited file changes it (#19).
     """
-    directory = Path(directory)
+    # list_midi_files returns resolved paths, so resolve the directory too
+    # (a relative path, or a symlink such as macOS /var -> /private/var).
+    directory = Path(directory).resolve()
     digest = hashlib.sha256()
     for path in natsorted(list_midi_files(directory)):
         path = Path(path)
@@ -217,10 +220,16 @@ def save_corpus_stats(stats: Dict, filename: str) -> None:
 
     # Write to a temporary file and rename it, so that another process
     # reading the same cache never sees a half-written file.
-    tmp = f"{filename}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(stats, f, indent=2)
-    os.replace(tmp, filename)
+    fd, tmp = tempfile.mkstemp(
+        prefix=Path(filename).name + ".", suffix=".tmp", dir=Path(filename).parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(stats, f, indent=2)
+        os.replace(tmp, filename)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def validate_corpus_stats(
@@ -238,6 +247,10 @@ def validate_corpus_stats(
     When provided, settings must match the phrase gap and parity setting and
     be covered by n_range.
     """
+    if stats is None:
+        raise ValueError(
+            "No FANTASTIC corpus statistics given: pass corpus_stats (see make_corpus_stats)"
+        )
     reason = None
     if not isinstance(stats, dict) or stats.get("tokenizer_version") != FANTASTIC_TOKENIZER_VERSION:
         reason = f"tokenizer_version must be {FANTASTIC_TOKENIZER_VERSION}"

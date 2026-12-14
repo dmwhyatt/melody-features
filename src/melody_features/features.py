@@ -1032,11 +1032,43 @@ def _compute_features_by_source(
             fantastic_melody_summary,
         )
 
-        apply_fantastic_summary(
-            computed_features, fantastic_melody_summary(melody, phrase_gap=phrase_gap)
-        )
+        summary = fantastic_melody_summary(melody, phrase_gap=phrase_gap)
+        apply_fantastic_summary(computed_features, summary)
+        _apply_contour_summary(computed_features, summary)
 
     return computed_features
+
+
+# Contour features are returned under the name of the function that computes
+# them, as one value or a tuple; these are the summary names in tuple order.
+_CONTOUR_SUMMARY_ENTRIES = {
+    "get_huron_contour_features": "huron_contour",
+    "get_polynomial_contour_features": "polynomial_contour_coefficients",
+    "get_interpolation_contour_features": (
+        "interpolation_contour_global_direction",
+        "interpolation_contour_mean_gradient",
+        "interpolation_contour_gradient_std",
+        "interpolation_contour_direction_changes",
+        "interpolation_contour_class_label",
+    ),
+    "get_step_contour_features": (
+        "step_contour_global_variation",
+        "step_contour_global_direction",
+        "step_contour_local_variation",
+    ),
+}
+
+
+def _apply_contour_summary(features: dict, summary: dict) -> None:
+    """Put phrase-summary contour values into the function-named entries, in place."""
+    for entry, names in _CONTOUR_SUMMARY_ENTRIES.items():
+        if entry not in features:
+            continue
+        if isinstance(names, str):
+            if names in summary:
+                features[entry] = summary[names]
+        elif all(name in summary for name in names):
+            features[entry] = tuple(summary[name] for name in names)
 
 def get_all_features(
     input: FeatureInput,

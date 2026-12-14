@@ -193,7 +193,12 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   to 23 notes only, summary features averaged over phrases, and the R code's
   lexical statistics. Checked against the R code on 29 reference
   melodies (`tests/fantastic_reference`). By default the documented
-  definitions are used over the whole melody.
+  definitions are used over the whole melody. `get_fantastic_features`
+  applies the phrase-averaged contour features too, as `get_all_features`
+  does.
+- Corpus statistics accept a relative or symlinked corpus directory, and the
+  cache file is written through a unique temporary file that is removed if
+  writing fails. Phrases cut from a melody keep its tempo map.
 - Corpus features `df_mean_entropy`, `df_mean_productivity`,
   `df_simpsons_d`, `df_yules_k`, `df_sichels_s`, `df_honores_h`,
   `tfidf_mean_entropy`, `tfidf_yules_k` and `tfidf_simpsons_d`, completing
