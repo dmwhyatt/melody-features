@@ -362,3 +362,10 @@ def test_idyom_input_is_the_analysed_track_not_the_source_file():
 
         for path in cleanup:
             shutil.rmtree(path, ignore_errors=True)
+
+
+def test_empty_tempo_map_uses_the_melody_tempo():
+    melody = Melody(
+        {"pitches": [60, 62], "starts": [0.0, 1.0], "ends": [1.0, 2.0], "tempo": 60, "tempo_changes": []}
+    )
+    assert melody.beat_starts == [0.0, 1.0]

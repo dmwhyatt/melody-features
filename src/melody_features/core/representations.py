@@ -242,7 +242,8 @@ class Melody:
         else:
             self._tempo = DEFAULT_TEMPO
 
-        self._tempo_changes = midi_data.get("tempo_changes", [(0.0, self._tempo)])
+        # An empty tempo map means the one tempo throughout, as a missing one does.
+        self._tempo_changes = midi_data.get("tempo_changes") or [(0.0, self._tempo)]
 
         self._pitches, self._starts, self._ends = self._load_note_lists(midi_data)
         channels = midi_data.get("channels")
