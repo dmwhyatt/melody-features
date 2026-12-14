@@ -518,23 +518,14 @@ def _run_idyom_analysis(
     if not melody_data_list:
         return {}
 
-    # Files are copied so that IDyOM can read their key signatures; melodies
-    # given as objects (or JSON) are written out from their note data.
-    copy_sources = not _is_melody_list(input)
+    # Each melody is written from its own notes (the analysed track, sorted
+    # and trimmed), with its tempo map, time signature and key signature, so
+    # IDyOM sees exactly what the other features see.
     temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
     try:
         for melody_data in melody_data_list:
             temp_file_path = os.path.join(temp_dir, _idyom_file_name(melody_data["melody_num"]))
-            source = melody_data.get("ID")
-            if (
-                copy_sources
-                and isinstance(source, str)
-                and source.lower().endswith((".mid", ".midi"))
-                and os.path.isfile(source)
-            ):
-                shutil.copy2(source, temp_file_path)
-            else:
-                _write_melody_to_midi(Melody(melody_data), temp_file_path)
+            _write_melody_to_midi(Melody(melody_data), temp_file_path)
     except Exception as e:
         logger.error(f"Error creating temporary directory for IDyOM: {e}")
         shutil.rmtree(temp_dir, ignore_errors=True)

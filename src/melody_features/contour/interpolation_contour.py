@@ -87,7 +87,8 @@ class InterpolationContour:
         self.method = method
         self._degenerate = len(pitches) < 2
         if self._degenerate:
-            # No gradient without two notes: every feature is NaN (#21, #39).
+            # No gradient without two notes (#21, #39): the numeric features
+            # are NaN, and global_direction and class_label are None.
             self.contour = [float("nan")]
             return
         self.contour = self.calculate_interpolation_contour(pitches, times, method)
@@ -292,8 +293,9 @@ class InterpolationContour:
         >>> ic.global_direction
         -1
         """
-        total = sum(self.contour)
-        return int(np.sign(total)) if np.isfinite(total) else float("nan")
+        if self._degenerate:
+            return None
+        return int(np.sign(sum(self.contour)))
 
     @property
     def mean_gradient(self) -> float:
@@ -479,7 +481,7 @@ class InterpolationContour:
         'cccc'
         """
         if self._degenerate:
-            return float("nan")
+            return None
         # Sample the contour at 4 equally spaced points
         # Get 4 equally spaced indices
         n = len(self.contour)

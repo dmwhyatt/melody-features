@@ -46,9 +46,15 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   given once when it is read. A list of paths in an order other than sorted,
   or a skipped (e.g. polyphonic or unreadable) file in a directory, gave
   later melodies another melody's IDyOM score (#12). IDyOM is now run only
-  on the melodies the feature pipeline analyses.
+  on the melodies the feature pipeline analyses, and also for JSON input,
+  which used to get no IDyOM columns; pass `skip_idyom=True` to leave them
+  out.
 - Melodies with the same `melody_id` keep separate rows and numbers; the
-  second one used to take over the first one's `melody_num` (#22).
+  second one used to take over the first one's `melody_num` (#22). With
+  `one_row_per_input=True`, a melody without an ID is named by its position
+  among all inputs, so a skipped and a kept melody cannot share a name. A
+  JSON melody without an `ID` is analysed under its `melody_N` name instead
+  of failing.
 - Inferring a key for IDyOM (`key_estimation="always_infer"`, or
   `"infer_if_necessary"` for a file without a key signature) no longer moves
   later notes: the time of a removed key signature is kept (#16).
@@ -56,8 +62,10 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   processed again, so no row is duplicated (#17). A melody that raises in a
   worker is logged and skipped without stopping the pool.
 - A one-note or empty melody no longer stops the whole batch (#21, #39).
-  Its interpolation-contour features are NaN (fewer than two notes); other
-  features are computed as for any melody.
+  Its numeric interpolation-contour features are NaN and its contour class
+  label and global direction are None (fewer than two notes); other
+  features are computed as for any melody. A bad `n_jobs` is reported
+  before any melody is loaded.
 - Feature collectors pass `phrase_gap`, `max_ngram_order` and
   `corpus_stats` to features that take a `Melody`, so
   `get_fantastic_features` includes `get_mtype_features` and the corpus
