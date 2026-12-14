@@ -40,6 +40,17 @@ from melody_features.import_mid import import_midi
 from melody_features.ngram_counter import NGramCounter
 from melody_features.core.representations import Melody
 from tests.helpers.midi import create_test_midi_file
+from melody_features.corpus import corpus_stats_from_counts
+from melody_features.melody_tokenizer import FANTASTIC_TOKENIZER_VERSION
+
+
+def stats_with_dfs(dfs, n_documents):
+    """Corpus statistics in which each n-gram occurs once in `dfs[ngram]` documents."""
+    documents = [{} for _ in range(n_documents)]
+    for ngram, df in dfs.items():
+        for document in documents[:df]:
+            document[ngram] = 1
+    return corpus_stats_from_counts(documents, n_range=(1, 5))
 
 
 
@@ -118,17 +129,7 @@ class TestFantasticCorpusFeatures:
         melody = Melody(
             import_midi("src/melody_features/corpora/essen_folksong_collection/appenzel.mid")
         )
-        corpus_stats = {
-            "tokenizer_version": 2, "phrase_gap": 1.5, "n_range": (1, 5),
-            "document_frequencies": {
-                str(k): {"count": v}
-                for k, v in [
-                    (("p1",), 5),
-                    (("p2",), 3),
-                ]
-            },
-            "corpus_size": 10,
-        }
+        corpus_stats = stats_with_dfs({("p1",): 5, ("p2",): 3}, 10)
         phrase_gap = 1.5
         max_order = 2
 
@@ -144,16 +145,9 @@ class TestFantasticCorpusFeatures:
         melody = Melody(
             import_midi("src/melody_features/corpora/essen_folksong_collection/appenzel.mid")
         )
-        corpus_stats = {
-            "tokenizer_version": 2, "phrase_gap": 1.5, "n_range": (1, 5),
-            "document_frequencies": {
-                str(("a",)): {"count": 3},
-                str(("b",)): {"count": 2},
-                str(("a", "b")): {"count": 2},
-                str(("b", "a")): {"count": 1},
-            },
-            "corpus_size": 10,
-        }
+        corpus_stats = stats_with_dfs(
+            {("a",): 3, ("b",): 2, ("a", "b"): 2, ("b", "a"): 1}, 10
+        )
         phrase_gap = 1.5
         max_order = 2
         batch = get_corpus_features(melody, corpus_stats, phrase_gap, max_order)
@@ -178,15 +172,7 @@ class TestFantasticCorpusFeatures:
         melody = Melody(
             import_midi("src/melody_features/corpora/essen_folksong_collection/appenzel.mid")
         )
-        corpus_stats = {
-            "tokenizer_version": 2, "phrase_gap": 1.5, "n_range": (1, 5),
-            "document_frequencies": {
-                str(("x",)): {"count": 4},
-                str(("y",)): {"count": 4},
-                str(("z",)): {"count": 2},
-            },
-            "corpus_size": 10,
-        }
+        corpus_stats = stats_with_dfs({("x",): 4, ("y",): 4, ("z",): 2}, 10)
         phrase_gap = 1.5
         max_order = 2
         batch = get_corpus_features(melody, corpus_stats, phrase_gap, max_order)
@@ -217,17 +203,9 @@ class TestCorpusFeatures:
             melody = Melody(melody_data)
             
             # Create mock corpus stats
-            corpus_stats = {
-                "tokenizer_version": 2, "phrase_gap": 1.5,
-                "document_frequencies": {
-                    "('C',)": {"count": 10},
-                    "('D',)": {"count": 8},
-                    "('C', 'D')": {"count": 5},
-                    "('D', 'E')": {"count": 3}
-                },
-                "corpus_size": 100,
-                "n_range": (1, 5)
-            }
+            corpus_stats = stats_with_dfs(
+                {("C",): 10, ("D",): 8, ("C", "D"): 5, ("D", "E"): 3}, 100
+            )
             
             features = get_corpus_features(
                 melody=melody,
@@ -550,13 +528,15 @@ class TestCorpusStatisticsIntegration:
             legacy = Path(temp_dir) / "test_corpus_corpus_stats_pg1p5_n5.json"
             legacy.write_text('{"document_frequencies": {}, "legacy": true}')
             stats1 = _setup_corpus_statistics(config, output_file1)
-            assert stats1["tokenizer_version"] == 2
+            assert stats1["tokenizer_version"] == FANTASTIC_TOKENIZER_VERSION
             assert "legacy" not in stats1
             # checking whether we correctly check for corpus stats and generate
             # only if not found
             corpus_name = Path(corpus_dir).name
-            expected_stats_file = Path(output_file1).parent / f"{corpus_name}_corpus_stats_v2_pg1p5_n5.json"
-            assert expected_stats_file.exists(), "Corpus stats file should be created"
+            created = list(Path(output_file1).parent.glob(
+                f"{corpus_name}_*_corpus_stats_f2_v{FANTASTIC_TOKENIZER_VERSION}_pg1p5_n5.json"
+            ))
+            assert len(created) == 1, "Corpus stats file should be created"
 
             output_file2 = os.path.join(temp_dir, "output2.csv")
             stats2 = _setup_corpus_statistics(config, output_file2)
@@ -583,10 +563,10 @@ class TestCorpusStatisticsIntegration:
             _setup_corpus_statistics(config_b, output_file)
 
             corpus_name = Path(corpus_dir).name
-            expected_a = Path(output_file).parent / f"{corpus_name}_corpus_stats_v2_pg1p5_n5.json"
-            expected_b = Path(output_file).parent / f"{corpus_name}_corpus_stats_v2_pg2p0_n4.json"
-            assert expected_a.exists()
-            assert expected_b.exists()
+            parent = Path(output_file).parent
+            v = FANTASTIC_TOKENIZER_VERSION
+            assert list(parent.glob(f"{corpus_name}_*_corpus_stats_f2_v{v}_pg1p5_n5.json"))
+            assert list(parent.glob(f"{corpus_name}_*_corpus_stats_f2_v{v}_pg2p0_n4.json"))
 
     def test_features_with_empty_corpus_stats(self):
         """Test feature extraction when corpus has no valid melodies."""

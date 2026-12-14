@@ -317,23 +317,14 @@ def test_29_custom_metadata_without_family():
 # --- Corpus statistics -------------------------------------------------------
 
 
-@known_issue(19)
 def test_19_corpus_cache_is_keyed_by_corpus(tmp_path):
+    from melody_features.corpus import corpus_stats_from_counts
     from melody_features.feature_definitions.corpus import _setup_corpus_statistics
 
     def generate(directory, output, **kwargs):
-        Path(output).write_text(
-            json.dumps(
-                {
-                    "origin": str(directory),
-                    "document_frequencies": {"('a',)": {"count": 1}},
-                    "corpus_size": 1,
-                    "tokenizer_version": 2,
-                    "phrase_gap": 1.5,
-                    "n_range": [1, 5],
-                }
-            )
-        )
+        stats = corpus_stats_from_counts([{("a",): 1}], n_range=(1, 5), phrase_gap=1.5)
+        stats["origin"] = str(directory)
+        Path(output).write_text(json.dumps(stats))
 
     first, second = tmp_path / "one/corpus", tmp_path / "two/corpus"
     first.mkdir(parents=True)
@@ -349,25 +340,18 @@ def test_19_corpus_cache_is_keyed_by_corpus(tmp_path):
     assert Path(result["origin"]).parent.name == "two"
 
 
-@known_issue(23)
 def test_23_global_weights_are_a_corpus_property():
+    from melody_features.corpus import corpus_stats_from_counts
     from melody_features.feature_definitions.corpus import InverseEntropyWeighting
 
     # Two documents, each containing 'a' and 'b' once: every global weight is 0.
-    corpus = {
-        "tokenizer_version": 2,
-        "phrase_gap": 1.5,
-        "n_range": [1, 5],
-        "corpus_size": 2,
-        "document_frequencies": {"('a',)": {"count": 2}, "('b',)": {"count": 2}},
-    }
+    corpus = corpus_stats_from_counts([{("a",): 1, ("b",): 1}] * 2, n_range=(1, 5))
     weights = [
         float(InverseEntropyWeighting({("a",): tf}, corpus).global_weights[0]) for tf in (1, 4)
     ]
     assert weights == [0.0, 0.0]
 
 
-@known_issue(24)
 def test_24_simpsons_d_is_a_probability():
     from melody_features.ngram_counter import NGramCounter
 

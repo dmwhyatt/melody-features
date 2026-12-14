@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, Hashable, List, Optional
+from typing import Any, Dict, Hashable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -11,10 +11,72 @@ from melody_features.algorithms.pitch_spelling import _seconds_to_beats
 
 
 # Changes to token identity or phrase handling invalidate corpus statistics.
-FANTASTIC_TOKENIZER_VERSION = 2
+# 3: no rhythm class 0; the duration ratio is aligned with its interval (#40).
+FANTASTIC_TOKENIZER_VERSION = 3
 
 # In the requested gap units (seconds or quarter notes), below MIDI precision.
 PHRASE_GAP_TOLERANCE = 1e-9
+
+# FANTASTIC `phr.length.limits <- c(2, 24)`: a phrase is analysed only when it
+# has more than 2 and fewer than 24 notes. Applied with ``parity=True``.
+FANTASTIC_PHRASE_LENGTH_LIMITS = (2, 24)
+
+# FANTASTIC `tr.class.scheme`: upper limits of the "quicker" and "equal" classes.
+TIME_RATIO_LIMITS = (0.8118987, 1.4945858)
+
+
+def fantastic_note_durations(
+    starts: Sequence[float], ends: Sequence[float], parity: bool = False
+) -> List[float]:
+    """Note durations used by FANTASTIC m-types and the step contour.
+
+    By default a rest extends the note before it (D16): each note lasts until
+    the next onset, and the last note keeps its own length. With
+    ``parity=True`` the sounding durations (``end - start``) are used, as in the
+    ``durs`` column FANTASTIC reads from MCSV files.
+    """
+    starts = [float(s) for s in starts]
+    ends = [float(e) for e in ends]
+    if parity:
+        return [e - s for s, e in zip(starts, ends)]
+    durations = [starts[i + 1] - starts[i] for i in range(len(starts) - 1)]
+    if starts:
+        durations.append(ends[-1] - starts[-1])
+    return durations
+
+
+def phrase_bounds(
+    melody: Melody, phrase_gap: float = 1.5, units: str = "quarters"
+) -> List[Tuple[int, int]]:
+    """Half-open note index ranges of the phrases in ``melody``.
+
+    A new phrase starts at a note whose inter-onset interval from the previous
+    note exceeds ``phrase_gap`` (in seconds or quarter notes; quarter notes
+    follow the tempo map). A tolerance of 1e-9 absorbs conversion roundoff.
+    """
+    if units not in ("seconds", "quarters"):
+        raise ValueError(f"units must be 'seconds' or 'quarters', got {units!r}")
+    n = len(melody.pitches)
+    if n == 0:
+        return []
+    onsets = (
+        _seconds_to_beats(melody.starts, melody.tempo_changes)
+        if units == "quarters" else list(melody.starts)
+    )
+    bounds = []
+    start = 0
+    for i in range(1, n):
+        if onsets[i] - onsets[i - 1] > phrase_gap + PHRASE_GAP_TOLERANCE:
+            bounds.append((start, i))
+            start = i
+    bounds.append((start, n))
+    return bounds
+
+
+def phrase_is_analysed(n_notes: int) -> bool:
+    """FANTASTIC's phrase length limits (more than 2, fewer than 24 notes)."""
+    low, high = FANTASTIC_PHRASE_LENGTH_LIMITS
+    return low < n_notes < high
 
 
 class MType:
@@ -28,7 +90,7 @@ class MType:
         pitch_interval : int
             The pitch interval classification
         ioi_ratio : float
-            The IOI ratio classification
+            The duration-ratio classification: 1 quicker, 2 equal, 3 longer
         """
         self.pitch_interval = pitch_interval
         self.ioi_ratio = ioi_ratio
@@ -60,9 +122,15 @@ class MelodyTokenizer:
 
 
 class FantasticTokenizer(MelodyTokenizer):
-    """FANTASTIC melody tokenization using classified interval and IOI-ratio m-types."""
+    """FANTASTIC m-types: a classified pitch interval with a classified duration ratio.
 
-    def __init__(self, scheme: str = "FANTASTIC"):
+    Token ``k`` pairs the interval from note ``k`` to note ``k + 1`` with the
+    ratio ``duration[k + 1] / duration[k]``, as FANTASTIC's ``diff.transform``
+    does, so a phrase of ``n`` notes gives ``n - 1`` tokens and every token has
+    a rhythm class (1 quicker, 2 equal, 3 longer).
+    """
+
+    def __init__(self, scheme: str = "FANTASTIC", parity: bool = False):
         """Initialize the tokenizer with a specific interval classification scheme.
 
         Parameters
@@ -70,21 +138,15 @@ class FantasticTokenizer(MelodyTokenizer):
         scheme : str, optional
             The scheme to use for pitch interval classification, by default "FANTASTIC"
             Options: "FANTASTIC", "SIMILE"
+        parity : bool, optional
+            Reproduce the FANTASTIC R code: sounding durations instead of
+            rest-extended ones, and only phrases of 3 to 23 notes.
         """
         super().__init__()
         self.scheme = scheme
+        self.parity = parity
         self.phrases: list[MType] = []
         self.ngram_counter = NGramCounter()
-
-    def _calculate_iois(self, starts: List[float]) -> List[float]:
-        """Calculate inter-onset intervals from start times."""
-        return [starts[i] - starts[i - 1] for i in range(1, len(starts))]
-
-    def _calculate_ioi_ratios(self, iois: List[float]) -> List[float]:
-        """Calculate IOI ratios from inter-onset intervals."""
-        ratios = [None]
-        ratios.extend([iois[i] / iois[i - 1] for i in range(1, len(iois))])
-        return ratios
 
     def _classify_pitch_interval(self, interval: int, scheme: Optional[str] = None) -> int:
         """Classify a pitch interval into a category."""
@@ -127,35 +189,37 @@ class FantasticTokenizer(MelodyTokenizer):
 
         raise ValueError(f"Unknown interval classification scheme: {scheme}")
 
-    def _classify_ioi_ratio(self, ratio: float) -> float:
-        """Classify an IOI ratio into a category."""
-        if ratio is None:
-            return 0
-        if ratio < 0.8118987:
+    @staticmethod
+    def _classify_duration_ratio(ratio: float) -> int:
+        """FANTASTIC time-ratio class: 1 quicker, 2 equal, 3 longer."""
+        if ratio < TIME_RATIO_LIMITS[0]:
             return 1
-        if ratio < 1.4945858:
+        if ratio < TIME_RATIO_LIMITS[1]:
             return 2
         return 3
+
+    def _tokens(self, pitches: Sequence[int], durations: Sequence[float]) -> List[MType]:
+        tokens = []
+        for k in range(len(pitches) - 1):
+            ratio = durations[k + 1] / durations[k] if durations[k] > 0 else float("inf")
+            tokens.append(MType(
+                self._classify_pitch_interval(int(pitches[k + 1]) - int(pitches[k])),
+                self._classify_duration_ratio(ratio),
+            ))
+        return tokens
 
     def tokenize_melody(
         self, pitches: List[int], starts: List[float], ends: List[float]
     ) -> List[MType]:
-        """Tokenize a melody into M-Type tokens."""
+        """Tokenize one phrase (or a whole melody treated as one phrase)."""
         if len(pitches) < 2:
             self.phrases = []
             self.ngram_counter.reset()
             return []
 
-        pitch_intervals = [pitches[i] - pitches[i - 1] for i in range(1, len(pitches))]
-        iois = self._calculate_iois(starts)
-        ioi_ratios = self._calculate_ioi_ratios(iois)
-
-        tokens = []
-        for index in range(len(pitch_intervals)):
-            pitch_class = self._classify_pitch_interval(pitch_intervals[index])
-            ioi_class = self._classify_ioi_ratio(ioi_ratios[index])
-            tokens.append(MType(pitch_class, ioi_class))
-
+        tokens = self._tokens(
+            pitches, fantastic_note_durations(starts, ends, parity=self.parity)
+        )
         self.phrases = tokens
         self.ngram_counter.count_ngrams(tokens)
         return tokens
@@ -169,15 +233,18 @@ class FantasticTokenizer(MelodyTokenizer):
     ) -> List[List[MType]]:
         """Tokenize phrases separately, preserving boundaries for n-gram counts.
 
-        ``phrase_gap`` is an inter-onset threshold in quarter notes. The
-        first interval of each phrase retains rhythm class 0 (no preceding
-        IOI ratio); it must not be joined to the preceding phrase.
+        ``phrase_gap`` is an inter-onset threshold in quarter notes. Durations
+        are taken over the whole melody, so a phrase's last note lasts until
+        the next phrase begins (a rest extends the note before it). With
+        ``parity=True`` only phrases of 3 to 23 notes are kept, as in FANTASTIC.
         ``ngram_counts()`` is replaced with the summed within-phrase counts.
         """
-        phrases = [
-            self.tokenize_melody(segment.pitches, segment.starts, segment.ends)
-            for segment in self.segment_melody(melody, phrase_gap, units="quarters")
-        ]
+        durations = fantastic_note_durations(melody.starts, melody.ends, parity=self.parity)
+        phrases = []
+        for start, stop in phrase_bounds(melody, phrase_gap, units="quarters"):
+            if self.parity and not phrase_is_analysed(stop - start):
+                continue
+            phrases.append(self._tokens(melody.pitches[start:stop], durations[start:stop]))
         self.phrases = [token for phrase in phrases for token in phrase]
         self.ngram_counter.count_sequences(phrases)
         return phrases
@@ -188,76 +255,25 @@ class FantasticTokenizer(MelodyTokenizer):
         """Split after an IOI gap exceeding the threshold in the requested units.
 
         Quarter-note gaps use the melody's tempo map; the notes returned by
-        each segment retain seconds as their timing unit.
-        A tolerance of 1e-9 in the requested units absorbs conversion roundoff.
+        each segment retain seconds as their timing unit, relative to the
+        phrase's first onset. A tolerance of 1e-9 absorbs conversion roundoff.
         """
-        assert units in ["seconds", "quarters"]
-
         phrases = []
-        current_phrase_pitches = []
-        current_phrase_starts = []
-        current_phrase_ends = []
-
-        onsets = (
-            _seconds_to_beats(melody.starts, melody.tempo_changes)
-            if units == "quarters" else melody.starts
-        )
-        # The gap belongs before the current note, not after it.
-        iois = [None] + list(np.diff(onsets))
-
-        for pitch, start, end, ioi in zip(melody.pitches, melody.starts, melody.ends, iois):
-            need_new_phrase = (
-                len(current_phrase_pitches) > 0 and ioi is not None
-                and ioi > phrase_gap + PHRASE_GAP_TOLERANCE
-            )
-
-            if need_new_phrase:
-                start_time = current_phrase_starts[0]
-                adjusted_starts = [s - start_time for s in current_phrase_starts]
-                adjusted_ends = [e - start_time for e in current_phrase_ends]
-
-                phrase_pitches = current_phrase_pitches.copy()
-                midi_data = {
-                    "pitches": phrase_pitches,
-                    "starts": adjusted_starts,
-                    "ends": adjusted_ends,
-                    "MIDI Sequence": ", ".join(
-                        f"Note(start={s:.6f}, end={e:.6f}, pitch={p}, velocity=90)"
-                        for p, s, e in zip(
-                            phrase_pitches, adjusted_starts, adjusted_ends
-                        )
-                    ),
-                }
-
-                phrases.append(Melody(midi_data, tempo=melody.tempo))
-
-                current_phrase_pitches = []
-                current_phrase_starts = []
-                current_phrase_ends = []
-
-            current_phrase_pitches.append(pitch)
-            current_phrase_starts.append(start)
-            current_phrase_ends.append(end)
-
-        if len(current_phrase_pitches) > 0:
-            start_time = current_phrase_starts[0]
-            adjusted_starts = [s - start_time for s in current_phrase_starts]
-            adjusted_ends = [e - start_time for e in current_phrase_ends]
-
+        for start, stop in phrase_bounds(melody, phrase_gap, units):
+            pitches = list(melody.pitches[start:stop])
+            offset = melody.starts[start]
+            starts = [s - offset for s in melody.starts[start:stop]]
+            ends = [e - offset for e in melody.ends[start:stop]]
             midi_data = {
-                "pitches": current_phrase_pitches,
-                "starts": adjusted_starts,
-                "ends": adjusted_ends,
+                "pitches": pitches,
+                "starts": starts,
+                "ends": ends,
                 "MIDI Sequence": ", ".join(
                     f"Note(start={s:.6f}, end={e:.6f}, pitch={p}, velocity=90)"
-                    for p, s, e in zip(
-                        current_phrase_pitches, adjusted_starts, adjusted_ends
-                    )
+                    for p, s, e in zip(pitches, starts, ends)
                 ),
             }
-
             phrases.append(Melody(midi_data, tempo=melody.tempo))
-
         return phrases
 
 
@@ -522,6 +538,8 @@ class MustTokenizer(MelodyTokenizer):
 
 __all__ = [
     "MType",
+    "fantastic_note_durations",
+    "phrase_bounds",
     "MelodyTokenizer",
     "FantasticTokenizer",
     "MustDistribution",

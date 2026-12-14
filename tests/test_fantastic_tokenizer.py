@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from melody_features.core.representations import Melody
-from melody_features.corpus import process_melody_ngrams
+from melody_features.corpus import corpus_stats_from_counts, process_melody_ngrams
 from melody_features.feature_definitions.corpus import _compute_corpus_feature_bundle
 from melody_features.feature_definitions.lexical_diversity import get_mtype_features
 from melody_features.melody_tokenizer import FantasticTokenizer, MType
@@ -30,8 +30,8 @@ def test_fantastic_has_19_classes_and_distinguishes_return_from_ascent():
     assert len({tok._classify_pitch_interval(i) for i in range(-127, 128)}) == 19
     ascent = tok.tokenize_melody([60, 62, 64], [0, .5, 1], [.5, 1, 1.5])
     returning = tok.tokenize_melody([60, 62, 60], [0, .5, 1], [.5, 1, 1.5])
-    assert ascent == [MType(1, 0), MType(1, 2)]
-    assert returning == [MType(1, 0), MType(-1, 2)]
+    assert ascent == [MType(1, 2), MType(1, 2)]
+    assert returning == [MType(1, 2), MType(-1, 2)]
     assert ascent != returning
     # Transposition and uniform time scaling do not change the vocabulary.
     assert ascent == tok.tokenize_melody([65, 67, 69], [0, 1, 2], [1, 2, 3])
@@ -55,8 +55,10 @@ def test_segmentation_splits_before_note_after_gap():
     segments = tok.segment_melody(two_phrases(), phrase_gap=1.5)
     assert [s.pitches for s in segments] == [[60, 62, 64], [67, 65, 64]]
     assert [s.starts for s in segments] == [[0, .5, 1], [0, .5, 1]]
+    # Durations run to the next onset, so the note before the gap is long
+    # (ratio 4) and the last note keeps its own 0.4 s (ratio 0.8, quicker).
     assert tok.tokenize_phrases(two_phrases()) == [
-        [MType(1, 0), MType(1, 2)], [MType(-1, 0), MType(-1, 2)]
+        [MType(1, 2), MType(1, 3)], [MType(-1, 2), MType(-1, 1)]
     ]
 
 
@@ -92,15 +94,15 @@ def test_phrase_gap_boundary_is_stable_across_tempi(bpm, excess):
 def test_phrase_tokenization_updates_all_counts_without_boundary_windows():
     tok = FantasticTokenizer()
     tok.tokenize_phrases(two_phrases())
-    up0, up, down0, down = MType(1, 0), MType(1, 2), MType(-1, 0), MType(-1, 2)
+    up0, up, down0, down = MType(1, 2), MType(1, 3), MType(-1, 2), MType(-1, 1)
     assert tok.ngram_counts() == {
         (up0,): 1, (up,): 1, (down0,): 1, (down,): 1,
         (up0, up): 1, (down0, down): 1,
     }
     assert tok.phrases == [up0, up, down0, down]
     # Switching back to a single phrase replaces the multi-phrase state.
-    tok.tokenize_melody([60, 61], [0, .5], [.4, .9])
-    assert tok.ngram_counts() == {(up0,): 1}
+    tok.tokenize_melody([60, 61, 62], [0, .5, 1], [.4, .9, 1.5])
+    assert tok.ngram_counts() == {(up0,): 2, (up0, up0): 1}
 
 
 @pytest.mark.parametrize("pitches,starts,ends", [([], [], []), ([60], [0], [1])])
@@ -129,7 +131,8 @@ def test_count_sequences_does_not_bridge_phrases_and_resets_caches():
     assert counter.total_tokens == 4
     assert counter.count_values == [2, 2, 2]
     assert counter.freq_spec == {2: 3}
-    assert counter.mean_entropy == pytest.approx(.5)
+    # Normalised entropy: unigrams 1 bit / log2(4) = 0.5, bigrams 0 / log2(2).
+    assert counter.mean_entropy == pytest.approx(.25)
     counter.count_ngrams(["x"], max_order=2)
     assert counter.get_counts() == {("x",): 1}
     assert counter.total_tokens == 1
@@ -141,19 +144,20 @@ def test_count_sequences_does_not_bridge_phrases_and_resets_caches():
 
 def test_lexical_and_corpus_paths_use_only_within_phrase_ngrams():
     melody = two_phrases()
-    up0, up, down0, down = MType(1, 0), MType(1, 2), MType(-1, 0), MType(-1, 2)
+    up0, up, down0, down = MType(1, 2), MType(1, 3), MType(-1, 2), MType(-1, 1)
     expected = {(up0,), (up,), (down0,), (down,), (up0, up), (down0, down)}
-    assert process_melody_ngrams((melody, (1, 5), 1.5)) == expected
-    assert process_melody_ngrams((melody, (2, 5), 1.5)) == {(up0, up), (down0, down)}
-    # Four equally frequent unigrams (entropy 2), two bigrams (entropy 1).
-    assert get_mtype_features(melody, 1.5, 5)["mean_entropy"] == pytest.approx(1.5)
+    assert set(process_melody_ngrams((melody, (1, 5), 1.5))) == expected
+    assert set(process_melody_ngrams((melody, (2, 5), 1.5))) == {(up0, up), (down0, down)}
+    # Four equally frequent unigrams (normalised entropy 1), two bigrams (1).
+    assert get_mtype_features(melody, 1.5, 5)["mean_entropy"] == pytest.approx(1.0)
     # A deliberately tempting DF entry for the artificial boundary bigram.
-    stats = {"tokenizer_version": 2, "phrase_gap": 1.5, "n_range": [1, 5],
-             "document_frequencies": {str((up, down0)): {"count": 1024}}}
+    stats = corpus_stats_from_counts([{(up, down0): 1}] * 1024, n_range=(1, 5))
     features = _compute_corpus_feature_bundle(melody, stats, 1.5, 5)
     assert features["max_log_df"] == 0
     # Real within-phrase matches are still used by both TF/DF and weighting.
-    stats["document_frequencies"].update({str(k): {"count": 8} for k in expected})
+    stats = corpus_stats_from_counts(
+        [{(up, down0): 1}] * 1016 + [{k: 1 for k in expected}] * 8, n_range=(1, 5)
+    )
     features = _compute_corpus_feature_bundle(melody, stats, 1.5, 5)
     assert features["max_log_df"] == 3
     assert np.isfinite(features["mean_global_local_weight"])

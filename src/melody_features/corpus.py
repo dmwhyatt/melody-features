@@ -7,6 +7,7 @@ Module for computing corpus-based features from melodic n-grams, similar to FANT
 implementation. This module handles the corpus analysis and saves statistics to JSON.
 Runtime corpus-dependent feature calculations are handled in corpus_features.py.
 """
+import hashlib
 import json
 import logging
 import math
@@ -16,12 +17,12 @@ import os
 import multiprocessing as mp
 from importlib import resources
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional, Set, Union
+from typing import Dict, Iterable, List, Tuple, Optional, Set, Union
 
 from natsort import natsorted
 from tqdm import tqdm
 
-from melody_features.io.midi import import_midi, load_midi
+from melody_features.io.midi import import_midi, list_midi_files, load_midi
 from melody_features.melody_tokenizer import FantasticTokenizer, FANTASTIC_TOKENIZER_VERSION
 from melody_features.ngram_counter import NGramCounter
 from melody_features.core.representations import Melody, read_midijson
@@ -35,39 +36,96 @@ except ImportError:
     essen_corpus = Path(__file__).parent / "corpora" / "essen_folksong_collection"
     pearce_default_idyom = Path(__file__).parent / "corpora" / "pearce_default_idyom"
 
-def process_melody_ngrams(args) -> set:
-    """Process n-grams for a single melody.
+# Version of the corpus statistics file layout. 2: per-n-gram term-frequency
+# sums (for global weights), a fingerprint of the corpus files and the
+# `parity` setting (#19, #23, D17).
+CORPUS_STATS_FORMAT_VERSION = 2
+
+
+def melody_ngram_counts(
+    melody: Melody,
+    n_range: Tuple[int, int] = (1, 5),
+    phrase_gap: float = 1.5,
+    parity: bool = False,
+) -> Dict[tuple, int]:
+    """Within-phrase m-type n-gram counts of one melody, for orders in ``n_range``."""
+    counter = NGramCounter()
+    counter.count_sequences(
+        FantasticTokenizer(parity=parity).tokenize_phrases(melody, phrase_gap),
+        max_order=n_range[1],
+    )
+    return {
+        ngram: count
+        for ngram, count in counter.get_counts().items()
+        if len(ngram) >= n_range[0]
+    }
+
+
+def process_melody_ngrams(args) -> Dict[tuple, int]:
+    """Within-phrase n-gram counts for a single melody (worker entry point).
 
     Parameters
     ----------
     args : tuple
-        Tuple containing either:
-        - (melody, n_range, phrase_gap)
-        - (melody, n_range), in which case phrase_gap defaults to 1.5
+        ``(melody, n_range)``, ``(melody, n_range, phrase_gap)`` or
+        ``(melody, n_range, phrase_gap, parity)``; phrase_gap defaults to
+        1.5 and parity to False.
 
     Returns
     -------
-    set
-        Set of unique n-grams found in the melody
+    dict
+        Each n-gram found in the melody, with its count
     """
     suppress_common_melody_warnings()
 
-    if len(args) == 3:
-        melody, n_range, phrase_gap = args
-    elif len(args) == 2:
-        melody, n_range = args
-        phrase_gap = 1.5
-    else:
+    if not 2 <= len(args) <= 4:
         raise ValueError(
-            "process_melody_ngrams expects (melody, n_range, phrase_gap) or (melody, n_range)"
+            "process_melody_ngrams expects (melody, n_range[, phrase_gap[, parity]])"
         )
-    tokenizer = FantasticTokenizer()
+    melody, n_range, phrase_gap, parity = tuple(args) + (1.5, False)[len(args) - 2:]
+    return melody_ngram_counts(melody, n_range, phrase_gap, parity)
 
-    counter = NGramCounter()
-    counter.count_sequences(
-        tokenizer.tokenize_phrases(melody, phrase_gap), max_order=n_range[1]
-    )
-    return {ngram for ngram in counter.get_counts() if len(ngram) >= n_range[0]}
+
+def corpus_stats_from_counts(
+    documents: Iterable[Dict[tuple, int]],
+    n_range: Tuple[int, int] = (1, 5),
+    phrase_gap: float = 1.5,
+    parity: bool = False,
+    n_melodies: Optional[int] = None,
+) -> Dict:
+    """Corpus statistics from the n-gram counts of each corpus melody.
+
+    A melody with no n-grams is not a document, as in FANTASTIC (it is left
+    out of `corpus_size`). For each n-gram the file stores its document
+    frequency (``count``), its total frequency over the corpus (``total``) and
+    ``tf_log_tf``, the sum of ``tf * log2(tf)`` over the documents that
+    contain it. Together these give FANTASTIC's global weight, which needs
+    each document's term frequency (#23).
+    """
+    entries: Dict[str, Dict[str, float]] = {}
+    corpus_size = 0
+    n_seen = 0
+    for counts in documents:
+        n_seen += 1
+        if not counts:
+            continue
+        corpus_size += 1
+        for ngram, tf in counts.items():
+            entry = entries.setdefault(str(ngram), {"count": 0, "total": 0, "tf_log_tf": 0.0})
+            entry["count"] += 1
+            entry["total"] += int(tf)
+            entry["tf_log_tf"] += float(tf) * math.log2(tf)
+
+    return {
+        "format_version": CORPUS_STATS_FORMAT_VERSION,
+        "tokenizer_version": FANTASTIC_TOKENIZER_VERSION,
+        "phrase_gap": phrase_gap,
+        "n_range": list(n_range),
+        "parity": bool(parity),
+        "corpus_size": corpus_size,
+        "n_melodies": n_seen if n_melodies is None else n_melodies,
+        "document_frequencies": entries,
+    }
 
 
 def compute_corpus_ngrams(
@@ -75,8 +133,9 @@ def compute_corpus_ngrams(
     n_range: Tuple[int, int] = (1, 5),
     phrase_gap: float = 1.5,
     njobs: Optional[int] = -1,
+    parity: bool = False,
 ) -> Dict:
-    """Compute n-gram frequencies across the entire corpus using multiprocessing.
+    """Compute n-gram statistics across a corpus using multiprocessing.
 
     Parameters
     ----------
@@ -86,60 +145,57 @@ def compute_corpus_ngrams(
         Inclusive range of n-gram lengths to consider (min, max)
     phrase_gap : float
         Phrase-gap threshold in quarter-note units used by tokenization.
+    parity : bool
+        Tokenize as the FANTASTIC R code does (see ``FantasticTokenizer``).
 
     Returns
     -------
     Dict
-        Dictionary containing corpus-wide n-gram statistics
+        Corpus statistics; see :func:`corpus_stats_from_counts`
     """
     suppress_common_melody_warnings()
 
-    # Determine number of processes
-    if njobs in (None, 0, -1):
-        processes = os.cpu_count() or 1
+    processes = _determine_processes(njobs)
+    args = [(melody, n_range, phrase_gap, parity) for melody in melodies]
+
+    results: List[Dict[tuple, int]] = []
+    if processes == 1 or len(args) < 2:
+        results = [process_melody_ngrams(a) for a in args]
     else:
-        processes = max(1, int(njobs))
+        try:
+            with _get_mp_context().Pool(processes=processes) as pool:
+                # imap keeps the corpus order, so the result does not depend on scheduling.
+                for res in tqdm(
+                    pool.imap(process_melody_ngrams, args, chunksize=16),
+                    total=len(args),
+                    desc="Computing n-grams",
+                ):
+                    results.append(res)
+        except (OSError, RuntimeError, AttributeError):
+            results = [
+                process_melody_ngrams(a)
+                for a in tqdm(args, total=len(args), desc="Computing n-grams (seq)")
+            ]
 
-    # Prepare arguments for worker function
-    args = [(melody, n_range, phrase_gap) for melody in melodies]
+    return corpus_stats_from_counts(
+        results, n_range=n_range, phrase_gap=phrase_gap, parity=parity,
+        n_melodies=len(melodies),
+    )
 
-    results: List[Set] = []
-    try:
-        context = mp.get_context("fork")
-    except ValueError:
-        # Fallback for platforms without 'fork'
-        context = mp.get_context()
 
-    try:
-        with context.Pool(processes=processes) as pool:
-            for res in tqdm(
-                pool.imap_unordered(process_melody_ngrams, args),
-                total=len(args),
-                desc="Computing n-grams",
-            ):
-                results.append(res)
-    except (OSError, RuntimeError, AttributeError):
-        # Fallback to sequential processing
-        for a in tqdm(args, total=len(args), desc="Computing n-grams (seq)"):
-            results.append(process_melody_ngrams(a))
+def corpus_fingerprint(directory: Union[str, os.PathLike]) -> str:
+    """SHA-256 over the names and contents of the MIDI files in ``directory``.
 
-    # Count document frequency (number of melodies containing each n-gram)
-    doc_freq = Counter()
-    for ngrams in results:
-        doc_freq.update(ngrams)
-
-    # Format results for JSON serialization
-    frequencies = {"document_frequencies": {}}
-    for k, v in doc_freq.items():
-        frequencies["document_frequencies"][str(k)] = {"count": v}
-
-    return {
-        "document_frequencies": frequencies["document_frequencies"],
-        "corpus_size": len(melodies),
-        "n_range": n_range,
-        "tokenizer_version": FANTASTIC_TOKENIZER_VERSION,
-        "phrase_gap": phrase_gap,
-    }
+    Any added, removed, renamed or edited file changes it (#19).
+    """
+    directory = Path(directory)
+    digest = hashlib.sha256()
+    for path in natsorted(list_midi_files(directory)):
+        path = Path(path)
+        digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def save_corpus_stats(stats: Dict, filename: str) -> None:
@@ -159,8 +215,12 @@ def save_corpus_stats(stats: Dict, filename: str) -> None:
     # Ensure the directory exists
     Path(filename).parent.mkdir(parents=True, exist_ok=True)
 
-    with open(filename, "w", encoding="utf-8") as f:
+    # Write to a temporary file and rename it, so that another process
+    # reading the same cache never sees a half-written file.
+    tmp = f"{filename}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(stats, f, indent=2)
+    os.replace(tmp, filename)
 
 
 def validate_corpus_stats(
@@ -168,19 +228,25 @@ def validate_corpus_stats(
     *,
     phrase_gap: Optional[float] = None,
     max_ngram_order: Optional[int] = None,
+    parity: Optional[bool] = None,
 ) -> None:
     """Reject statistics incompatible with the current FANTASTIC vocabulary.
 
     Raw JSON loading remains available for inspection. Consumers must validate
-    before matching numeric token codes, whose meanings changed in version 2.
-    When provided, settings must match the phrase gap and be covered by n_range.
+    before matching numeric token codes, whose meanings changed in tokenizer
+    versions 2 and 3, and the file layout changed in format version 2.
+    When provided, settings must match the phrase gap and parity setting and
+    be covered by n_range.
     """
     reason = None
     if not isinstance(stats, dict) or stats.get("tokenizer_version") != FANTASTIC_TOKENIZER_VERSION:
         reason = f"tokenizer_version must be {FANTASTIC_TOKENIZER_VERSION}"
+    elif stats.get("format_version") != CORPUS_STATS_FORMAT_VERSION:
+        reason = f"format_version must be {CORPUS_STATS_FORMAT_VERSION}"
     else:
         gap = stats.get("phrase_gap")
         n_range = stats.get("n_range")
+        size = stats.get("corpus_size")
         if not isinstance(gap, Real) or math.isnan(gap) or gap < 0:
             reason = "phrase_gap metadata is missing or invalid"
         elif phrase_gap is not None and gap != phrase_gap:
@@ -191,13 +257,19 @@ def validate_corpus_stats(
             reason = "n_range metadata is missing or invalid"
         elif max_ngram_order is not None and not (n_range[0] == 1 and n_range[1] >= max_ngram_order):
             reason = f"n_range {n_range} does not cover requested orders 1..{max_ngram_order}"
+        elif not isinstance(stats.get("parity"), bool):
+            reason = "parity metadata is missing or invalid"
+        elif parity is not None and stats["parity"] != bool(parity):
+            reason = f"parity {stats['parity']} does not match requested {bool(parity)}"
+        elif not isinstance(size, Integral) or isinstance(size, bool) or size < 0:
+            reason = "corpus_size is missing or invalid"
         elif not isinstance(stats.get("document_frequencies"), dict):
             reason = "document_frequencies is missing or invalid"
     if reason is not None:
         raise ValueError(
             f"Incompatible FANTASTIC corpus statistics: {reason}. "
             "Regenerate with make_corpus_stats using the current tokenizer and "
-            "matching phrase_gap/n_range; do not relabel old statistics."
+            "matching phrase_gap/n_range/parity; do not relabel old statistics."
         )
 
 
@@ -328,7 +400,7 @@ def load_melodies_from_directory(
         try:
             with context.Pool(processes=processes) as pool:
                 for melody in tqdm(
-                    pool.imap_unordered(_load_melody_index, args),
+                    pool.imap(_load_melody_index, args),
                     total=len(args),
                     desc="Loading melodies",
                 ):
@@ -340,7 +412,7 @@ def load_melodies_from_directory(
 
     elif file_type == "midi":
         # For MIDI, we expect multiple files, each containing one melody
-        midi_files = list(directory.glob("*.mid")) + list(directory.glob("*.midi"))
+        midi_files = natsorted(list_midi_files(directory))
         if not midi_files:
             raise FileNotFoundError(f"No MIDI files found in {directory}")
 
@@ -352,7 +424,7 @@ def load_melodies_from_directory(
         try:
             with context.Pool(processes=processes) as pool:
                 for melody in tqdm(
-                    pool.imap_unordered(load_midi_melody, [str(p) for p in midi_files]),
+                    pool.imap(load_midi_melody, [str(p) for p in midi_files]),
                     total=len(midi_files),
                     desc="Loading MIDI files",
                 ):
@@ -372,6 +444,7 @@ def make_corpus_stats(
     output_file: str,
     n_range: Tuple[int, int] = (1, 5),
     phrase_gap: float = 1.5,
+    parity: bool = False,
 ) -> None:
     """Process a directory of MIDI files and save corpus statistics.
 
@@ -385,8 +458,14 @@ def make_corpus_stats(
         Inclusive range of n-gram lengths (min, max), by default (1, 5)
     phrase_gap : float, optional
         Phrase-gap threshold in quarter-note units used by tokenization.
+    parity : bool, optional
+        Tokenize as the FANTASTIC R code does.
+
+    The file records the corpus directory and a fingerprint of its files, so
+    a cached file can be checked against the corpus before it is reused.
     """
     logger = logging.getLogger("melody_features")
+    fingerprint = corpus_fingerprint(midi_dir)
     # Load melodies from MIDI files
     melodies = load_melodies_from_directory(midi_dir, file_type="midi")
     # Filter out None values
@@ -399,8 +478,12 @@ def make_corpus_stats(
 
     # Compute corpus statistics
     corpus_stats = compute_corpus_ngrams(
-        melodies, n_range=n_range, phrase_gap=phrase_gap, njobs=-1
+        melodies, n_range=n_range, phrase_gap=phrase_gap, njobs=-1, parity=parity
     )
+    corpus_stats["source"] = {
+        "path": str(Path(midi_dir).resolve()),
+        "fingerprint": fingerprint,
+    }
 
     # Save to JSON
     save_corpus_stats(corpus_stats, output_file)
@@ -417,6 +500,7 @@ def make_corpus_stats_from_json(
     output_file: str,
     n_range: Tuple[int, int] = (1, 5),
     phrase_gap: float = 1.5,
+    parity: bool = False,
 ) -> None:
     """Process a JSON file containing melody data and save corpus statistics.
 
@@ -459,7 +543,9 @@ def make_corpus_stats_from_json(
     logger.info(f"Processing {len(melodies)} valid melodies")
 
     # Compute corpus statistics
-    corpus_stats = compute_corpus_ngrams(melodies, n_range, phrase_gap=phrase_gap)
+    corpus_stats = compute_corpus_ngrams(
+        melodies, n_range, phrase_gap=phrase_gap, parity=parity
+    )
 
     # Save to JSON
     save_corpus_stats(corpus_stats, output_file)

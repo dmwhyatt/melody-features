@@ -1,5 +1,6 @@
 """Corpus-dependent FANTASTIC feature definitions."""
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Dict, Optional
@@ -7,10 +8,16 @@ from typing import Dict, Optional
 import numpy as np
 import scipy
 
-from ..corpus import load_corpus_stats, make_corpus_stats, validate_corpus_stats
+from ..corpus import (
+    CORPUS_STATS_FORMAT_VERSION,
+    corpus_fingerprint,
+    load_corpus_stats,
+    make_corpus_stats,
+    validate_corpus_stats,
+)
 from ..feature_decorators import both, corpus, fantastic
 from ..melody_tokenizer import FantasticTokenizer, FANTASTIC_TOKENIZER_VERSION
-from ..ngram_counter import NGramCounter
+from ..ngram_counter import NGramCounter, lexical_statistics
 from ..core.representations import Melody
 
 
@@ -28,6 +35,15 @@ __all__ = [
     "std_global_local_weight",
     "mean_global_weight",
     "std_global_weight",
+    "df_mean_entropy",
+    "df_mean_productivity",
+    "df_simpsons_d",
+    "df_yules_k",
+    "df_sichels_s",
+    "df_honores_h",
+    "tfidf_mean_entropy",
+    "tfidf_yules_k",
+    "tfidf_simpsons_d",
     "get_corpus_features",
     "_fantastic_melody_tokens",
     "_fantastic_melody_tf_df",
@@ -117,51 +133,45 @@ class InverseEntropyWeighting:
     @property
     def global_weights(self) -> list[float]:
         """Calculate global weights for n-grams using an inverse-entropy measure.
-        First, a ratio between the frequency of an m-type in the melody and the frequency
-        of the same m-type in the corpus is calculated:
-        `Pc(τ) = fc(τ)/fC(τ)` where `fc(τ)` is the frequency of a given m-type in the melody,
-        and `fC(τ)` is the frequency of the same m-type in the corpus.
-        This ratio is then used to calculate the global weight of an m-type:
-        `glob.w = 1 + Σ Pc(τ) · log2(Pc(τ)) / log2(|C|)` where `|C|` is the number of
-        documents in the corpus.
-        Global weights take a value from 0 to 1. A high value corresponds to a less informative m-type,
-        while a low value corresponds to a more informative m-type, with regard to its position in the melody.
 
-        Parameters
-        ----------
-        ngram_counts : dict
-            Dictionary containing n-gram counts
-        corpus_stats : dict
-            Dictionary containing corpus statistics
+        For an m-type ``τ`` that occurs in corpus documents ``d``, let
+        ``p_d(τ) = tf_d(τ) / gf(τ)``, its frequency in document ``d`` divided by
+        its total frequency in the corpus. Then
+        ``glob.w(τ) = 1 + Σ_d p_d(τ) · log2(p_d(τ)) / log2(|C|)``, where ``|C|``
+        is the number of documents in the corpus (Quesada, 2007; FANTASTIC
+        ``compute.glob.weights``). The weight is a property of the corpus: it
+        does not depend on the melody's own frequency of the m-type.
+
+        Global weights lie in [0, 1]. A term spread evenly over all documents
+        gets 0 (uninformative) and a term concentrated in one document gets 1.
+        An m-type that is not in the corpus gets 1, as in FANTASTIC. With a
+        one-document corpus the weight is undefined (NaN).
 
         Returns
         -------
         list[float]
-            List of global weights, 0 <= x <= 1 for all x in list
+            One global weight per m-type, in the order of ``ngram_counts``
         """
         if not self.ngram_counts or not self.corpus_stats:
             return []
 
         doc_freqs = self.corpus_stats.get("document_frequencies", {})
-        total_docs = len(doc_freqs) if doc_freqs else 1
+        n_docs = self.corpus_stats.get("corpus_size", 0)
+        log_docs = np.log2(n_docs) if n_docs > 0 else 0.0
 
         global_weights = []
-        for ngram, tf in self.ngram_counts.items():
-            ngram_str = str(ngram)
-            df = doc_freqs.get(ngram_str, {}).get("count", 0)
-
-            if df > 0 and total_docs > 0:
-                pc_ratio = tf / df if df > 0 else 0.0
-
-                if pc_ratio > 0:
-                    entropy_term = pc_ratio * np.log2(pc_ratio)
-                    global_weight = 1 + entropy_term / np.log2(total_docs)
-                else:
-                    global_weight = 1.0
+        for ngram in self.ngram_counts:
+            entry = doc_freqs.get(str(ngram))
+            if not entry or entry.get("count", 0) <= 0:
+                global_weights.append(1.0)
+                continue
+            total = float(entry["total"])
+            # Σ p log2 p with p = tf / total, from Σ tf log2 tf.
+            plogp = entry["tf_log_tf"] / total - np.log2(total)
+            if log_docs == 0:
+                global_weights.append(float("nan"))
             else:
-                global_weight = 1.0
-
-            global_weights.append(global_weight)
+                global_weights.append(float(1 + plogp / log_docs))
 
         return global_weights
 
@@ -259,47 +269,81 @@ def _fantastic_min_tie_ranks(values: np.ndarray) -> np.ndarray:
         i = j
     return ranks
 
+CORPUS_FEATURE_NAMES = (
+    "tfdf_spearman",
+    "tfdf_kendall",
+    "mean_log_tfdf",
+    "norm_log_dist",
+    "max_log_df",
+    "min_log_df",
+    "mean_log_df",
+    "mean_global_local_weight",
+    "std_global_local_weight",
+    "mean_global_weight",
+    "std_global_weight",
+    "df_mean_entropy",
+    "df_mean_productivity",
+    "df_simpsons_d",
+    "df_yules_k",
+    "df_sichels_s",
+    "df_honores_h",
+    "tfidf_mean_entropy",
+    "tfidf_yules_k",
+    "tfidf_simpsons_d",
+)
+
+
 def _compute_corpus_feature_bundle(
-    melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+    nan_for_undefined: bool = False,
 ) -> Dict[str, float]:
-    """Compute all corpus features from one shared TF/DF + weighting pipeline."""
+    """Compute all corpus features from one shared TF/DF + weighting pipeline.
+
+    Follows FANTASTIC's ``compute.stat.ngram.feat.from.melody``: the TF/DF
+    features use the melody's m-types that occur in the corpus; the weights
+    use all of them. A feature with no value for the melody (no m-type in the
+    corpus, fewer than two to correlate, a single weight to take the standard
+    deviation of) is 0.0, or NaN with ``nan_for_undefined=True`` (#39).
+    """
     validate_corpus_stats(
-        corpus_stats, phrase_gap=phrase_gap, max_ngram_order=max_ngram_order
+        corpus_stats,
+        phrase_gap=phrase_gap,
+        max_ngram_order=max_ngram_order,
+        parity=fantastic_parity,
     )
     doc_freqs = corpus_stats.get("document_frequencies", {})
+    n_docs = corpus_stats.get("corpus_size", 0)
     counter = NGramCounter()
     counter.count_sequences(
-        FantasticTokenizer().tokenize_phrases(melody, phrase_gap),
+        FantasticTokenizer(parity=fantastic_parity).tokenize_phrases(melody, phrase_gap),
         max_order=max_ngram_order,
     )
     all_ngram_counts = counter.get_counts()
-    tf, df = _fantastic_counts_tf_df(all_ngram_counts, doc_freqs)
-
-    features: dict[str, float] = {
-        "tfdf_spearman": 0.0,
-        "tfdf_kendall": 0.0,
-        "mean_log_tfdf": 0.0,
-        "norm_log_dist": 0.0,
-        "max_log_df": 0.0,
-        "min_log_df": 0.0,
-        "mean_log_df": 0.0,
-        "mean_global_local_weight": 0.0,
-        "std_global_local_weight": 0.0,
-        "mean_global_weight": 0.0,
-        "std_global_weight": 0.0,
+    matched = {
+        ngram: (float(tf), float(doc_freqs[str(ngram)]["count"]))
+        for ngram, tf in all_ngram_counts.items()
+        if doc_freqs.get(str(ngram), {}).get("count", 0) > 0
     }
+    tf = np.array([v[0] for v in matched.values()], dtype=float)
+    df = np.array([v[1] for v in matched.values()], dtype=float)
+
+    undefined = float("nan") if nan_for_undefined else 0.0
+    features: dict[str, float] = {name: undefined for name in CORPUS_FEATURE_NAMES}
 
     if tf.size >= 2 and np.var(tf) > 0 and np.var(df) > 0:
-        try:
-            # FANTASTIC uses ties.method="min"; mirror that explicitly.
-            tf_ranks = _fantastic_min_tie_ranks(tf)
-            df_ranks = _fantastic_min_tie_ranks(df)
-            spearman = scipy.stats.spearmanr(tf_ranks, df_ranks)[0]
-            kendall = scipy.stats.kendalltau(tf_ranks, df_ranks)[0]
-            features["tfdf_spearman"] = float(spearman if not np.isnan(spearman) else 0.0)
-            features["tfdf_kendall"] = float(kendall if not np.isnan(kendall) else 0.0)
-        except Exception:
-            pass
+        # FANTASTIC ranks with ties.method="min" before correlating.
+        tf_ranks = _fantastic_min_tie_ranks(tf)
+        df_ranks = _fantastic_min_tie_ranks(df)
+        spearman = scipy.stats.spearmanr(tf_ranks, df_ranks)[0]
+        kendall = scipy.stats.kendalltau(tf_ranks, df_ranks)[0]
+        if not np.isnan(spearman):
+            features["tfdf_spearman"] = float(spearman)
+        if not np.isnan(kendall):
+            features["tfdf_kendall"] = float(kendall)
 
     if tf.size > 0:
         norm_tf, norm_df = _fantastic_log_normalized_tf_df(tf, df)
@@ -309,31 +353,42 @@ def _compute_corpus_feature_bundle(
         features["min_log_df"] = float(np.log2(df.min()))
         features["mean_log_df"] = float(np.mean(np.log2(df)))
 
-    if all_ngram_counts and doc_freqs:
+        # The m-type statistics of the DF table and of the TF-IDF table, with
+        # FANTASTIC's IDF = |C| / DF (not a logarithm), rounded.
+        df_table = {ngram: v[1] for ngram, v in matched.items()}
+        tfidf_table = {
+            ngram: float(np.round(n_docs / v[1])) * v[0] for ngram, v in matched.items()
+        }
+        df_stats = lexical_statistics(df_table, parity=fantastic_parity)
+        tfidf_stats = lexical_statistics(tfidf_table, parity=fantastic_parity)
+        for name in ("mean_entropy", "mean_productivity", "simpsons_d",
+                     "yules_k", "sichels_s", "honores_h"):
+            features[f"df_{name}"] = df_stats[name]
+        for name in ("mean_entropy", "yules_k", "simpsons_d"):
+            features[f"tfidf_{name}"] = tfidf_stats[name]
+
+    if all_ngram_counts:
         weights = InverseEntropyWeighting(all_ngram_counts, corpus_stats)
-        all_combined_weights = weights.combined_weights
-        all_global_weights = weights.global_weights
-        if all_combined_weights:
-            features["mean_global_local_weight"] = float(np.mean(all_combined_weights))
-            features["std_global_local_weight"] = float(
-                np.std(all_combined_weights, ddof=1)
-                if len(all_combined_weights) > 1
-                else 0.0
-            )
-        if all_global_weights:
-            features["mean_global_weight"] = float(np.mean(all_global_weights))
-            features["std_global_weight"] = float(
-                np.std(all_global_weights, ddof=1)
-                if len(all_global_weights) > 1
-                else 0.0
-            )
+        combined = weights.combined_weights
+        global_weights = weights.global_weights
+        features["mean_global_local_weight"] = float(np.mean(combined))
+        features["mean_global_weight"] = float(np.mean(global_weights))
+        if len(combined) > 1:
+            features["std_global_local_weight"] = float(np.std(combined, ddof=1))
+            features["std_global_weight"] = float(np.std(global_weights, ddof=1))
 
     return features
 
 @fantastic
 @corpus
 @both
-def tfdf_spearman(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def tfdf_spearman(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Spearman rank correlation between TF and DF over m-types. Positive values mean
     higher within-melody usage tends to coincide with higher corpus-wide prevalence across m-types;
     negative values mean the opposite; near zero means little monotonic rank association.
@@ -360,13 +415,19 @@ def tfdf_spearman(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngr
         Spearman correlation coefficient between TF and DF
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["tfdf_spearman"]
 
 @fantastic
 @corpus
 @both
-def tfdf_kendall(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def tfdf_kendall(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Kendall's tau rank correlation between melody TF and corpus DF for each m-type.
 
     Similar to `tfdf_spearman`, but ordinal association is measured
@@ -396,13 +457,19 @@ def tfdf_kendall(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngra
     tau is computed over the resulting rank vectors.
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["tfdf_kendall"]
 
 @fantastic
 @corpus
 @both
-def mean_log_tfdf(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def mean_log_tfdf(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Mean of log2-normalized TF × DF products over m-types.
 
     Higher values mean stronger alignment between within-melody usage and corpus
@@ -425,13 +492,19 @@ def mean_log_tfdf(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngr
         Mean log2 TF-DF score
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["mean_log_tfdf"]
 
 @fantastic
 @corpus
 @both
-def norm_log_dist(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def norm_log_dist(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Mean absolute difference between log2-normalized TF and DF.
 
     Larger values mean the melody emphasizes different m-types than corpus prevalence;
@@ -454,13 +527,19 @@ def norm_log_dist(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngr
         Mean absolute deviation between log2-normalized TF and DF vectors
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["norm_log_dist"]
 
 @fantastic
 @corpus
 @both
-def max_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def max_log_df(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """log2 of the largest corpus document frequency among melody m-types. Highlights how
     frequent the most common pattern in the melody is relative to the corpus. Large values indicate that the melody
     contains at least one pattern that is very frequent in the corpus.
@@ -482,13 +561,19 @@ def max_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_
         Maximum log2 document frequency
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["max_log_df"]
 
 @fantastic
 @corpus
 @both
-def min_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def min_log_df(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """log2 of the smallest corpus DF among melody m-types. Highlights how
     frequent the least common pattern in the melody is relative to the corpus. Small values indicate that the melody
     contains at least one pattern that is very rare in the corpus.
@@ -510,13 +595,19 @@ def min_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_
         Minimum log2 document frequency
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["min_log_df"]
 
 @fantastic
 @corpus
 @both
-def mean_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def mean_log_df(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Mean log2 corpus DF over melody m-types.
     Highlights how frequent the average pattern in the melody is relative to the corpus.
     Large values indicate that the melody contains patterns that are relatively frequent in the corpus.
@@ -539,13 +630,19 @@ def mean_log_df(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram
         Mean log2 document frequency
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["mean_log_df"]
 
 @fantastic
 @corpus
 @both
-def mean_global_local_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def mean_global_local_weight(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Mean combined local-global weights for n-grams.
     The combined weight of an m-type is the product of local and global weights.
     In this implementation, unseen m-types (DF=0) receive a neutral global weight of 1.0.
@@ -569,13 +666,19 @@ def mean_global_local_weight(melody: Melody, corpus_stats: dict, phrase_gap: flo
         Mean global-local weight
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["mean_global_local_weight"]
 
 @fantastic
 @corpus
 @both
-def std_global_local_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def std_global_local_weight(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Sample standard deviation of combined local-global weights for n-grams.
 
     Parameters
@@ -595,13 +698,19 @@ def std_global_local_weight(melody: Melody, corpus_stats: dict, phrase_gap: floa
         Standard deviation of global-local weight
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["std_global_local_weight"]
 
 @fantastic
 @corpus
 @both
-def mean_global_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def mean_global_weight(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Mean global weight across m-types.
 
     Higher values mean the m-types are less globally informative (more expected);
@@ -624,13 +733,19 @@ def mean_global_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, ma
         Mean global weight
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["mean_global_weight"]
 
 @fantastic
 @corpus
 @both
-def std_global_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int) -> float:
+def std_global_weight(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
     """Sample standard deviation of global weights for m-types.
 
     Parameters
@@ -650,11 +765,334 @@ def std_global_weight(melody: Melody, corpus_stats: dict, phrase_gap: float, max
         Standard deviation of global weight
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
     )["std_global_weight"]
 
+@fantastic
+@corpus
+@both
+def df_mean_entropy(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Mean normalised entropy of the corpus document frequencies of the melody's m-types.
+
+    The m-type statistics of :func:`~melody_features.ngram_counter.lexical_statistics`, applied to the
+    table of corpus document frequencies (DF) of the melody's m-types that occur in the corpus
+    (FANTASTIC ``mtcf.mean.entropy``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_mean_entropy"]
+
+@fantastic
+@corpus
+@both
+def df_mean_productivity(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Mean productivity of the corpus document frequencies of the melody's m-types.
+
+    Over the DF table of the melody's m-types that occur in the corpus: per n-gram order, the number of
+    m-types with DF 1 divided by the sum of the DFs, averaged over orders (FANTASTIC ``mtcf.mean.productivity``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_mean_productivity"]
+
+@fantastic
+@corpus
+@both
+def df_simpsons_d(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Simpson's D of the corpus document frequencies of the melody's m-types.
+
+    Simpson's D computed over the DF table of the melody's m-types that occur in the corpus, per n-gram
+    order and averaged (FANTASTIC ``mtcf.mean.Simpsons.D``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_simpsons_d"]
+
+@fantastic
+@corpus
+@both
+def df_yules_k(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Yule's K of the corpus document frequencies of the melody's m-types.
+
+    Yule's K computed over the DF table of the melody's m-types that occur in the corpus, per n-gram
+    order and averaged (FANTASTIC ``mtcf.mean.Yules.K``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_yules_k"]
+
+@fantastic
+@corpus
+@both
+def df_sichels_s(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Sichel's S of the corpus document frequencies of the melody's m-types.
+
+    Sichel's S computed over the DF table of the melody's m-types that occur in the corpus, per n-gram
+    order and averaged (FANTASTIC ``mtcf.mean.Sichels.S``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_sichels_s"]
+
+@fantastic
+@corpus
+@both
+def df_honores_h(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Honoré's H of the corpus document frequencies of the melody's m-types.
+
+    Honoré's H computed over the DF table of the melody's m-types that occur in the corpus, per n-gram
+    order and averaged (FANTASTIC ``mtcf.mean.Honores.H``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["df_honores_h"]
+
+@fantastic
+@corpus
+@both
+def tfidf_mean_entropy(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Mean normalised entropy of the TF-IDF values of the melody's m-types.
+
+    For each of the melody's m-types that occur in the corpus, TF-IDF is its frequency in the melody
+    times ``round(|C| / DF)``, where ``|C|`` is the number of corpus documents (FANTASTIC uses this
+    ratio, not its logarithm). This is the mean normalised entropy of that table, per n-gram order and
+    averaged (FANTASTIC ``mtcf.TFIDF.m.entropy``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["tfidf_mean_entropy"]
+
+@fantastic
+@corpus
+@both
+def tfidf_yules_k(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Yule's K of the TF-IDF values of the melody's m-types.
+
+    Yule's K computed over the TF-IDF table described in :func:`tfidf_mean_entropy`
+    (FANTASTIC ``mtcf.TFIDF.m.K``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["tfidf_yules_k"]
+
+@fantastic
+@corpus
+@both
+def tfidf_simpsons_d(
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> float:
+    """Simpson's D of the TF-IDF values of the melody's m-types.
+
+    Simpson's D computed over the TF-IDF table described in :func:`tfidf_mean_entropy`
+    (FANTASTIC ``mtcf.TFIDF.m.D``).
+
+    Parameters
+    ----------
+    melody : Melody
+        The melody to analyze
+    corpus_stats : dict
+        Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+
+    Returns
+    -------
+    float
+        The statistic; 0.0 when no m-type of the melody occurs in the corpus
+    """
+    return _compute_corpus_feature_bundle(
+        melody, corpus_stats, phrase_gap, max_ngram_order, fantastic_parity
+    )["tfidf_simpsons_d"]
+
 def get_corpus_features(
-    melody: Melody, corpus_stats: dict, phrase_gap: float, max_ngram_order: int
+    melody: Melody,
+    corpus_stats: dict,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+    nan_for_undefined: bool = False,
 ) -> Dict:
     """Compute all corpus-based features for a melody.
 
@@ -664,6 +1102,14 @@ def get_corpus_features(
         The melody to analyze
     corpus_stats : dict
         Dictionary containing corpus statistics
+    phrase_gap : float
+        Gap threshold for phrase segmentation
+    max_ngram_order : int
+        Maximum n-gram order to consider
+    fantastic_parity : bool
+        Reproduce the FANTASTIC R code, quirks included
+    nan_for_undefined : bool
+        Report a feature with no value for the melody as NaN instead of 0.0
 
     Returns
     -------
@@ -671,10 +1117,13 @@ def get_corpus_features(
         Dictionary of corpus-based feature values
     """
     return _compute_corpus_feature_bundle(
-        melody, corpus_stats, phrase_gap, max_ngram_order
+        melody, corpus_stats, phrase_gap, max_ngram_order,
+        fantastic_parity=fantastic_parity, nan_for_undefined=nan_for_undefined,
     )
 
-def _setup_corpus_statistics(config, output_file: str) -> Optional[dict]:
+def _setup_corpus_statistics(
+    config, output_file: str, parity: bool = False
+) -> Optional[dict]:
     """Set up corpus statistics for FANTASTIC features.
 
     Parameters
@@ -716,36 +1165,50 @@ def _setup_corpus_statistics(config, output_file: str) -> Optional[dict]:
 
     logger.info(f"Generating corpus statistics from: {fantastic_corpus}")
 
-    # Include tokenizer-sensitive settings in cache key to avoid stale stats reuse.
-    corpus_name = Path(fantastic_corpus).name
+    # The cache file is named by the corpus's resolved path and every setting
+    # that changes the statistics, and is reused only while the fingerprint of
+    # the corpus files still matches (#19). Older files have other names or
+    # fail validation, so they are regenerated (D17).
+    resolved = Path(fantastic_corpus).resolve()
+    corpus_key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
     phrase_gap_slug = str(config.fantastic.phrase_gap).replace(".", "p")
     max_order = config.fantastic.max_ngram_order
-    corpus_stats_path = (
-        Path(output_file).parent
-        / f"{corpus_name}_corpus_stats_v{FANTASTIC_TOKENIZER_VERSION}_pg{phrase_gap_slug}_n{max_order}.json"
+    parity = bool(parity)
+    corpus_stats_path = Path(output_file).parent / (
+        f"{resolved.name}_{corpus_key}_corpus_stats"
+        f"_f{CORPUS_STATS_FORMAT_VERSION}_v{FANTASTIC_TOKENIZER_VERSION}"
+        f"_pg{phrase_gap_slug}_n{max_order}{'_parity' if parity else ''}.json"
     )
     logger.info(f"Corpus statistics file will be at: {corpus_stats_path}")
-
-    # Ensure the directory exists
     corpus_stats_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Generate and load corpus stats.
-    if not corpus_stats_path.exists():
+    regenerate = not corpus_stats_path.exists()
+    if not regenerate:
+        cached = load_corpus_stats(str(corpus_stats_path))
+        source = cached.get("source") if isinstance(cached, dict) else None
+        if not isinstance(source, dict) or source.get("fingerprint") != corpus_fingerprint(resolved):
+            logger.info("Corpus files changed since the statistics were cached; regenerating.")
+            regenerate = True
+        else:
+            logger.info("Existing corpus statistics file found.")
+
+    if regenerate:
         logger.info("Corpus statistics file not found. Generating a new one...")
-        n_range = (1, config.fantastic.max_ngram_order)
         make_corpus_stats(
             fantastic_corpus,
             str(corpus_stats_path),
-            n_range=n_range,
+            n_range=(1, max_order),
             phrase_gap=config.fantastic.phrase_gap,
+            parity=parity,
         )
         logger.info("Corpus statistics generated.")
-    else:
-        logger.info("Existing corpus statistics file found.")
 
     corpus_stats = load_corpus_stats(str(corpus_stats_path))
     validate_corpus_stats(
-        corpus_stats, phrase_gap=config.fantastic.phrase_gap, max_ngram_order=max_order
+        corpus_stats,
+        phrase_gap=config.fantastic.phrase_gap,
+        max_ngram_order=max_order,
+        parity=parity,
     )
     logger.info("Corpus statistics loaded successfully.")
 

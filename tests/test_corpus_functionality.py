@@ -52,7 +52,8 @@ class TestNgramProcessing:
 
             ngrams = process_melody_ngrams((melody, (1, 3)))
 
-            assert isinstance(ngrams, set), "Should return set of n-grams"
+            assert isinstance(ngrams, dict), "Should return n-gram counts"
+            assert all(count > 0 for count in ngrams.values())
             assert len(ngrams) > 0, "Should find some n-grams"
 
             unigrams = [ng for ng in ngrams if len(ng) == 1]
@@ -96,7 +97,7 @@ class TestNgramProcessing:
             assert "n_range" in corpus_stats, "Should have n-gram range"
 
             assert corpus_stats["corpus_size"] == 2, "Should have 2 melodies"
-            assert corpus_stats["n_range"] == (1, 2), "Should have correct n-gram range"
+            assert corpus_stats["n_range"] == [1, 2], "Should have correct n-gram range"
 
             doc_freqs = corpus_stats["document_frequencies"]
             assert isinstance(doc_freqs, dict), "Document frequencies should be dict"
