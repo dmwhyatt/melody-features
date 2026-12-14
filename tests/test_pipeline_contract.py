@@ -341,3 +341,49 @@ def test_key_signature_rewrite_keeps_all_event_times(tmp_path):
     assert _absolute_times(dest / "a.mid") == _absolute_times(source / "a.mid")
     keys = [m.key for t in mido.MidiFile(dest / "a.mid").tracks for m in t if m.type == "key_signature"]
     assert keys == ["C"]
+
+
+# --- Review fixes -------------------------------------------------------------
+
+
+def test_unnamed_melodies_get_distinct_ids_with_one_row_per_input():
+    chord = Melody({"pitches": [60, 64], "starts": [0.0, 0.0], "ends": [0.5, 0.5], "tempo": 120})
+    df = run([chord, melody([60, 62, 64])], one_row_per_input=True)
+    assert df["melody_id"].tolist() == ["melody_1", "melody_2"]
+    assert df["status"].tolist() == ["skipped_polyphonic", "ok"]
+
+
+def test_json_melody_without_an_id_is_analysed(tmp_path):
+    import json
+
+    path = tmp_path / "melodies.json"
+    path.write_text(
+        json.dumps([{"pitches": [60, 62, 64], "starts": [0, 0.5, 1], "ends": [0.5, 1, 1.5]}])
+    )
+    df = run(str(path), one_row_per_input=True)
+    assert df["status"].tolist() == ["ok"]
+    assert df["melody_id"].tolist() == ["melody_1"]
+
+
+def test_bad_n_jobs_fails_before_any_work():
+    with patch.object(F, "_load_all_records") as load:
+        with pytest.raises(ValueError, match="n_jobs"):
+            run([melody([60, 62])], n_jobs=0)
+    load.assert_not_called()
+
+
+def test_directory_named_like_json_is_a_directory(tmp_path):
+    corpus = tmp_path / "corpus.json"
+    corpus.mkdir()
+    write_midi(corpus / "a.mid", [60, 62, 64])
+    df = run(str(corpus))
+    assert len(df) == 1
+
+
+def test_one_note_contour_label_and_direction_are_undefined():
+    from melody_features.contour.interpolation_contour import InterpolationContour
+
+    contour = InterpolationContour([60], [0.0])
+    assert contour.class_label is None
+    assert contour.global_direction is None
+    assert math.isnan(contour.mean_gradient)

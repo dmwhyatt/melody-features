@@ -6,6 +6,7 @@ first 5 melodies in the Essen Corpus.
 
 import csv
 import math
+import numbers
 
 import pytest
 from melody_features.features import get_jsymbolic_features
@@ -170,7 +171,7 @@ KNOWN_DEVIATIONS = {
 
 
 def _matches(expected, actual) -> bool:
-    if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+    if isinstance(actual, bool) or not isinstance(actual, numbers.Real):
         return False  # histograms and other containers cannot match a scalar column
     if math.isnan(actual) or math.isnan(expected):
         return math.isnan(actual) and math.isnan(expected)
