@@ -566,7 +566,7 @@ for IDyOM:
 Key-finding uses the Krumhansl–Schmuckler algorithm with each pitch class
 weighted by its total duration, as in Krumhansl (1990) and MIDI Toolbox's
 ``kkkey``. Inferred keys are spelled conventionally (``"Bb major"``,
-``"f# minor"``).
+``"F# minor"``).
 
 ``key_finding_algorithm`` is currently ``"krumhansl_schmuckler"`` only.
 

@@ -221,6 +221,8 @@ def narmour_intervallic_difference(pitches: list[int]) -> float:
     Each group of three notes is scored as in MIDI Toolbox's `narmour.m`:
     `1` when a small implicative interval (under a tritone) is followed by
     one of similar size, or a large one by a smaller one, and `0` otherwise.
+    MIDI Toolbox compares the signed interval, so every descending
+    implicative interval counts as small: [72, 60, 61] scores `0`.
     The feature is the mean over every three-note group.
 
     Melodies with fewer than three notes score `0.0`. Before 1.4.0 this

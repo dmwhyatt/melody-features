@@ -283,7 +283,9 @@ def pitch_class_distribution(pitch_classes, weights=None) -> np.ndarray:
 def _tonality_vector_from_distribution(distribution: tuple) -> tuple:
     """Key correlations for a 12-value pitch-class distribution (cached, #41)."""
     dist = np.asarray(distribution, dtype=float)
-    if not dist.any():
+    # No notes, or every pitch class equally weighted (e.g. a chromatic run):
+    # the correlation is undefined, so every key scores 0.
+    if not dist.any() or np.ptp(dist) == 0:
         return tuple(
             [(name + " major", 0.0) for name in _MAJOR_KEY_NAMES]
             + [(name + " minor", 0.0) for name in _MINOR_KEY_NAMES]
