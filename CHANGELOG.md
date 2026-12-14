@@ -79,13 +79,17 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `note_density_per_quarter_note` (and its variability) and `syncopicity`.
   They used the first tempo for the whole file. Functions that take
   `starts, ends, tempo` accept `tempo_changes=`; the pipeline passes it.
+  Durations measured through a tempo change are rounded to 1e-9 quarter
+  notes, so notes of equal length still count as equal. Tempo changes at the
+  same time keep the last one.
 - `mean_tempo` and `tempo_variability` weight each tempo by how long it is in
   force between the first onset and the last offset. A tempo change after the
   last note gave impossible means, e.g. 660 BPM from 120 and 60 BPM (#27).
 - `syncopation` follows Longuet-Higgins and Lee: a note followed, before the
   next onset, by a rest or its own continuation on a stronger metrical
   position. The weights were reversed, and the position checked was the next
-  note's onset rather than the rest (#28).
+  note's onset rather than the rest (#28). Notes off the 32nd-note grid
+  (triplets, unquantised timing) have no metrical level and are not counted.
 - Complete-rest features no longer add a quarter-note rest after the last
   note. The passage runs to the file's stored length, which includes any
   trailing silence (as jSymbolic measures it), or to the last offset for
