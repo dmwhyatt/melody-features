@@ -1123,7 +1123,7 @@ def get_all_features(
 
         for attempt in range(max_retries):
             try:
-                idyom_results_dict = _run_idyom_analysis(input, config)
+                idyom_results_dict = _run_idyom_analysis(input, config, melody_data_list)
                 break
             except Exception as e:
                 if "database is locked" in str(e).lower() or "sqlite" in str(e).lower():

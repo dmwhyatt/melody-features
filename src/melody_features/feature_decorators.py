@@ -252,3 +252,16 @@ complexity = feature_type(FeatureType.COMPLEXITY)
 pitch = domain(FeatureDomain.PITCH)
 rhythm = domain(FeatureDomain.RHYTHM)
 both = domain(FeatureDomain.BOTH)
+
+
+def seconds_timing(func: Callable) -> Callable:
+    """Mark a feature that takes `tempo` but reads `starts`/`ends` as seconds.
+
+    By default the dispatcher passes features that take `tempo` (and not
+    `tempo_changes`) note times on a single tempo time line, so that
+    ``seconds * tempo / 60`` gives quarter notes under the tempo map. A
+    feature marked with this decorator gets the real times instead. Apply it
+    as the outermost decorator.
+    """
+    func.timing = "seconds"
+    return func

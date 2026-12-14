@@ -12,7 +12,16 @@ from ..algorithms import (
 )
 from ..feature_utils import prevalence_of_mode, relative_prevalence_top_two
 from ..utils.distributional import distribution_proportions, transition_matrix_to_dict
-from ..feature_decorators import fantastic, interval, jsymbolic, midi_toolbox, novel, pitch, simile
+from ..feature_decorators import (
+    fantastic,
+    interval,
+    jsymbolic,
+    midi_toolbox,
+    novel,
+    pitch,
+    seconds_timing,
+    simile,
+)
 from ..feature_histogram import create_melodic_interval_histogram
 from ..algorithms.meter_estimation import duration_accent
 from ..utils.stats import get_mode, range_func
@@ -249,6 +258,7 @@ def modal_interval(pitches: list[int]) -> int:
 
 most_common_interval = modal_interval
 
+@seconds_timing
 @midi_toolbox
 @interval
 @pitch
@@ -283,6 +293,7 @@ def ivdist1(
     vec = _ivdist1_vector(pitches, starts, ends, channels)
     return {i - 12: float(vec[i]) for i in range(25) if vec[i] > 0}
 
+@seconds_timing
 @midi_toolbox
 @interval
 @pitch
@@ -317,6 +328,7 @@ def ivdist2(pitches: list[int], starts: list[float], ends: list[float], tempo: f
     labels = list(range(-12, 13))
     return transition_matrix_to_dict(matrix, labels)
 
+@seconds_timing
 @midi_toolbox
 @interval
 @pitch
@@ -337,6 +349,7 @@ def ivdirdist1(
     ivd = _ivdist1_vector(pitches, starts, ends, channels)
     return _ivdirdist1_from_vector(ivd)
 
+@seconds_timing
 @midi_toolbox
 @interval
 @pitch

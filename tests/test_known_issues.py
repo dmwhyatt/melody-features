@@ -98,7 +98,6 @@ def _idyom_rows(input_, run_patch):
 # --- Input: MIDI import and the Melody representation -----------------------
 
 
-@known_issue(11)
 @pytest.mark.parametrize("name", ["tempo_change_tpb480.mid", "tempo_change_tpb96.mid"])
 def test_11_imported_tempo_changes_are_in_seconds(name):
     changes = [(float(t), float(bpm)) for t, bpm in load_midi(FIXTURES / name).tempo_changes]
@@ -141,7 +140,6 @@ def test_33_directory_discovery_is_case_insensitive(tmp_path):
     assert [Path(p).name for p in list_midi_files(str(tmp_path))] == ["upper_case.MIDI"]
 
 
-@known_issue(36)
 def test_36_quarter_note_features_follow_the_tempo_map():
     # Sixteen notated quarter notes: eight at 120 BPM, eight at 60 BPM.
     melody = load_midi(FIXTURES / "tempo_change.mid")
@@ -150,7 +148,6 @@ def test_36_quarter_note_features_follow_the_tempo_map():
     assert call("npvi", melody) == pytest.approx(0.0)
 
 
-@known_issue(37)
 @pytest.mark.parametrize("name", ["multitrack_bass_first.mid", "multitrack_drums_first.mid"])
 def test_37_melody_track_is_chosen(name):
     assert load_midi(FIXTURES / name).pitches == SCALE
@@ -192,7 +189,6 @@ def test_38_one_default_tempo():
 # --- Pipeline: row identity and batch handling ------------------------------
 
 
-@known_issue(12)
 def test_12_idyom_scores_follow_caller_order(tmp_path):
     a, b = tmp_path / "a.mid", tmp_path / "b.mid"
     write_midi(a, [60])
@@ -209,7 +205,6 @@ def test_12_idyom_scores_follow_caller_order(tmp_path):
     assert sorted(rows) == [("a.mid", 60), ("b.mid", 72)]
 
 
-@known_issue(12)
 def test_12_skipped_file_does_not_shift_idyom_scores(tmp_path):
     # A polyphonic file in the middle of a directory is skipped by the
     # feature pipeline but still sent to IDyOM.
@@ -417,7 +412,6 @@ def test_26_compound_leaps_are_not_conjunct():
     assert F.longest_monotonic_conjunct_scalar_passage(melody) <= 1
 
 
-@known_issue(27)
 def test_27_mean_tempo_stays_within_the_tempi_present():
     melody = Melody.from_notes(
         [60, 62], [0, 0.5], [0.5, 1], tempo=120, tempo_changes=[(0, 120), (10, 60)]

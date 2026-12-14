@@ -422,8 +422,8 @@ class MustTokenizer(MelodyTokenizer):
     def _duration_key(melody: Melody) -> tuple[float, ...]:
         """Hashable beat-duration sequence used as the cache key for duration distributions."""
         return _duration_tokens_from_tuple(
-            tuple(float(s) for s in melody.starts),
-            tuple(float(e) for e in melody.ends),
+            tuple(float(s) for s in melody.nominal_starts),
+            tuple(float(e) for e in melody.nominal_ends),
             float(melody.tempo),
         )
 

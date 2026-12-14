@@ -258,16 +258,16 @@ def mean_tempo(melody: Melody) -> float:
 
     weighted_sum = 0.0
     last_time = 0.0
-    last_tempo = melody.tempo
+    last_tempo = float(melody.tempo)
 
-    for time, tempo in melody.tempo_changes:
-        duration = time - last_time
-        weighted_sum += last_tempo * duration
-        last_time = time
-        last_tempo = tempo
+    # Integrate over [0, last note end]; changes after it carry no weight (#27).
+    for time, tempo in sorted(melody.tempo_changes, key=lambda change: float(change[0])):
+        time = min(float(time), total_duration)
+        weighted_sum += last_tempo * max(time - last_time, 0.0)
+        last_time = max(last_time, time)
+        last_tempo = float(tempo)
 
-    final_duration = total_duration - last_time
-    weighted_sum += last_tempo * final_duration
+    weighted_sum += last_tempo * (total_duration - last_time)
 
     return float(weighted_sum / total_duration)
 
@@ -660,7 +660,7 @@ def note_density_per_quarter_note(melody: Melody) -> float:
         return 0.0
 
     quarter_note_duration = 60.0 / melody.tempo
-    total_duration_seconds = melody.total_duration
+    total_duration_seconds = melody.nominal_total_duration
     total_duration_quarter_notes = total_duration_seconds / quarter_note_duration
 
     if total_duration_quarter_notes == 0:
@@ -705,11 +705,11 @@ def note_density_per_quarter_note_variability(melody: Melody) -> float:
 
     # Start from 0 and create non-overlapping 8-quarter-note windows
     start_time = 0.0
-    while start_time < melody.total_duration:
-        end_time = min(start_time + window_size_seconds, melody.total_duration)
+    while start_time < melody.nominal_total_duration:
+        end_time = min(start_time + window_size_seconds, melody.nominal_total_duration)
 
         # Count notes that start within this window
-        notes_in_window = sum(1 for start in melody.starts if start_time <= start < end_time)
+        notes_in_window = sum(1 for start in melody.nominal_starts if start_time <= start < end_time)
 
         window_duration_seconds = end_time - start_time
         window_duration_quarter_notes = window_duration_seconds / quarter_note_duration
@@ -3420,8 +3420,8 @@ def _precompute_beat_histogram_data(melody: Melody) -> tuple:
     """
     seconds_per_tick = (60.0 / float(melody.tempo)) / float(480)
     to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in melody.starts)
-    end_ticks = tuple(to_ticks(e) for e in melody.ends)
+    start_ticks = tuple(to_ticks(s) for s in melody.nominal_starts)
+    end_ticks = tuple(to_ticks(e) for e in melody.nominal_ends)
 
     if not end_ticks:
         return tuple(), tuple(), start_ticks, end_ticks, melody.tempo, 480

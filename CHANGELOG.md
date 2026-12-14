@@ -5,6 +5,31 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 
 ## [Unreleased]
 
+### Fixed
+
+- Tempo changes read from MIDI files now have their times in seconds. They
+  were converted from ticks a second time, so every change after the start
+  landed within the first few milliseconds (#11).
+- Features measured in quarter notes now follow the tempo map instead of
+  the first tempo: rhythmic values, `durdist1`/`durdist2`, `npvi`, the MUST
+  duration features (`ddist*`, `d*_entropy`), step contour,
+  `note_density_per_quarter_note`, `syncopicity`, `complebm` rhythm terms,
+  the jSymbolic rest and beat-histogram features, and the MIDI written for
+  IDyOM from `Melody` objects. Files without tempo changes give the same
+  values as before (#36).
+- In a MIDI file with several tracks, drum tracks are skipped and the pitched
+  track with the highest mean pitch is analysed, with a warning naming it.
+  Previously the first track with notes was used, even a bass line or drums.
+  `load_midi` and `import_midi` take a `track` argument (index or name) to
+  choose another (#37).
+- IDyOM scores are joined to the right melody. IDyOM now runs on exactly the
+  melodies the feature pipeline keeps, in the same order, so reordered
+  input lists, skipped files and duplicate file names no longer shift
+  scores between rows (#12).
+- `mean_tempo` ignores tempo changes after the last note, which could give a
+  mean outside the tempi present (660 BPM from 120 and 60) once #11 was
+  fixed (#27).
+
 ### Changed
 
 - Python 3.10 or later is now required; 3.9 reached end of life in

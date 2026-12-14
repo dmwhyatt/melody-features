@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from melody_features.core.representations import Melody
 
 from melody_features.features import (
     amount_of_staccato,
@@ -24,7 +24,7 @@ from melody_features.features import (
 
 
 def test_note_density_per_quarter_note_handles_single_note():
-    melody = SimpleNamespace(starts=[0.0], tempo=120.0, total_duration=0.5)
+    melody = Melody.from_notes([60], [0.0], [0.5], tempo=120.0)
     assert note_density_per_quarter_note(melody) == 1.0
 
 

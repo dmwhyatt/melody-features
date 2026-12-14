@@ -209,7 +209,9 @@ def get_contour_features(melody: Melody) -> Dict:
     contour_features = {}
 
     # Calculate step contour features
-    step_contour = get_step_contour_features(melody.pitches, melody.starts, melody.ends, melody.tempo)
+    step_contour = get_step_contour_features(
+        melody.pitches, melody.nominal_starts, melody.nominal_ends, melody.tempo
+    )
     contour_features["step_contour_global_variation"] = step_contour[0]
     contour_features["step_contour_global_direction"] = step_contour[1]
     contour_features["step_contour_local_variation"] = step_contour[2]

@@ -220,9 +220,16 @@ class TestRunIdyomAnalysisCorpus:
 
 @contextmanager
 def tempfile_test_midi_dir():
-    """Minimal directory path for _run_idyom_analysis (calls are mocked)."""
+    """Directory with one loadable melody for _run_idyom_analysis (calls are mocked).
+
+    IDyOM is only run on melodies the feature pipeline can load (#12).
+    """
+    import pretty_midi
+
     with tempfile.TemporaryDirectory() as temp_dir:
-        midi_path = os.path.join(temp_dir, "test.mid")
-        with open(midi_path, "wb") as midi_file:
-            midi_file.write(b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x00\x00")
+        midi = pretty_midi.PrettyMIDI()
+        instrument = pretty_midi.Instrument(0)
+        instrument.notes = [pretty_midi.Note(80, p, i, i + 1) for i, p in enumerate([60, 62, 64])]
+        midi.instruments = [instrument]
+        midi.write(os.path.join(temp_dir, "test.mid"))
         yield temp_dir

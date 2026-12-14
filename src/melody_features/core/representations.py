@@ -264,7 +264,47 @@ class Melody:
             list[tuple[float, float]]: List of (time_in_seconds, tempo_in_bpm) tuples
         """
         return self._tempo_changes
-    
+
+    @property
+    def has_tempo_changes(self) -> bool:
+        """Whether the tempo map holds more than one distinct tempo."""
+        return len({float(bpm) for _, bpm in self._tempo_changes or []}) > 1
+
+    def _to_nominal_seconds(self, times: list[float]) -> list[float]:
+        if not self.has_tempo_changes:
+            return times
+        from ..algorithms.pitch_spelling import _seconds_to_beats
+
+        scale = 60.0 / float(self._tempo)
+        return [float(b) * scale for b in _seconds_to_beats(times, self._tempo_changes)]
+
+    @property
+    def nominal_starts(self) -> list[float]:
+        """Note onsets in seconds as if the whole melody were played at `tempo`.
+
+        Multiplying these by ``tempo / 60`` gives each onset's position in
+        quarter notes under the tempo map. Without tempo changes they are
+        `starts` unchanged.
+        """
+        if not hasattr(self, "_nominal_starts"):
+            self._nominal_starts = self._to_nominal_seconds(self._starts)
+        return self._nominal_starts
+
+    @property
+    def nominal_ends(self) -> list[float]:
+        """Note offsets on the same time line as `nominal_starts`."""
+        if not hasattr(self, "_nominal_ends"):
+            self._nominal_ends = self._to_nominal_seconds(self._ends)
+        return self._nominal_ends
+
+    @property
+    def nominal_total_duration(self) -> float:
+        """`total_duration` on the same time line as `nominal_starts`."""
+        total = self.total_duration
+        if not self.has_tempo_changes:
+            return total
+        return self._to_nominal_seconds([total])[0]
+
 
     @property
     def meter(self) -> tuple[int, int]:

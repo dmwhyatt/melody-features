@@ -15,13 +15,73 @@ from ..utils.warnings import suppress_common_melody_warnings
 suppress_common_melody_warnings()
 
 
-def import_midi(midi_file: str) -> dict:
+class TrackSelectionError(ValueError):
+    """The ``track`` requested from a MIDI file does not exist."""
+
+
+def _select_melody_track(
+    instruments: list[pretty_midi.Instrument],
+    track: Optional[Union[int, str]],
+    midi_file: str,
+) -> Optional[pretty_midi.Instrument]:
+    """Choose the instrument to analyse.
+
+    With ``track`` given, return that instrument (by index into
+    ``instruments`` or by name). Otherwise skip drum instruments and return
+    the pitched instrument with the highest mean pitch, warning when other
+    pitched instruments with notes are discarded.
+    """
+    logger = logging.getLogger("melody_features")
+
+    if track is not None:
+        if isinstance(track, str):
+            named = [inst for inst in instruments if inst.name == track]
+            if not named:
+                names = [inst.name for inst in instruments]
+                raise TrackSelectionError(f"No track named {track!r} in {midi_file} (tracks: {names})")
+            return named[0]
+        if not -len(instruments) <= track < len(instruments):
+            raise TrackSelectionError(
+                f"Track index {track} out of range for {midi_file} "
+                f"({len(instruments)} instruments)"
+            )
+        return instruments[track]
+
+    pitched = [inst for inst in instruments if inst.notes and not inst.is_drum]
+    if not pitched:
+        return None
+    if len(pitched) == 1:
+        return pitched[0]
+
+    def mean_pitch(inst):
+        return sum(note.pitch for note in inst.notes) / len(inst.notes)
+
+    # max() keeps the first of equal candidates, so ties go to file order.
+    chosen = max(pitched, key=mean_pitch)
+    logger.warning(
+        "%s has %d pitched tracks with notes; analysing track %d%s (highest mean "
+        "pitch) and ignoring the others. Pass track= to choose another.",
+        midi_file,
+        len(pitched),
+        instruments.index(chosen),
+        f" ({chosen.name!r})" if chosen.name else "",
+    )
+    return chosen
+
+
+def import_midi(midi_file: str, track: Optional[Union[int, str]] = None) -> dict:
     """Import a MIDI file and return a dictionary with melody data.
 
     Parameters
     ----------
     midi_file : str
         Path to the MIDI file
+    track : int or str, optional
+        Which track to analyse: an index into the file's
+        ``pretty_midi.PrettyMIDI(midi_file).instruments``, or an instrument
+        name. By default drum tracks are skipped and, if several pitched
+        tracks have notes, the one with the highest mean pitch is used (with
+        a warning).
 
     Returns
     -------
@@ -33,6 +93,11 @@ def import_midi(midi_file: str) -> dict:
         - starts: List of note start times
         - ends: List of note end times
         Returns None if the file cannot be imported
+
+    Raises
+    ------
+    TrackSelectionError
+        If ``track`` names a track the file does not have.
     """
     logger = logging.getLogger("melody_features")
 
@@ -40,14 +105,9 @@ def import_midi(midi_file: str) -> dict:
         # Parse the MIDI file
         midi_data = pretty_midi.PrettyMIDI(midi_file)
 
-        # Get the first instrument with notes
-        melody_track = None
-        for instrument in midi_data.instruments:
-            if len(instrument.notes) > 0:
-                melody_track = instrument
-                break
+        melody_track = _select_melody_track(midi_data.instruments, track, midi_file)
 
-        if melody_track is None:
+        if melody_track is None or not melody_track.notes:
             logger.warning(f"No melody track found in {midi_file}")
             return None
 
@@ -83,6 +143,8 @@ def import_midi(midi_file: str) -> dict:
             "total_duration": total_duration,
         }
 
+    except TrackSelectionError:
+        raise
     except (KeySignatureError, ValueError, IOError) as e:
         logger.warning(f"Could not import {midi_file}: {str(e)}")
         return None
@@ -91,20 +153,24 @@ def import_midi(midi_file: str) -> dict:
         return None
 
 
-def load_midi(midi_file: Union[str, os.PathLike]) -> Optional[Melody]:
+def load_midi(
+    midi_file: Union[str, os.PathLike], track: Optional[Union[int, str]] = None
+) -> Optional[Melody]:
     """Load a single MIDI file as a :class:`~melody_features.core.representations.Melody`.
 
     Parameters
     ----------
     midi_file : str or os.PathLike
         Path to the MIDI file
+    track : int or str, optional
+        Which track to analyse; see :func:`import_midi`.
 
     Returns
     -------
     Melody or None
         Loaded melody, or None if import failed
     """
-    melody_data = import_midi(str(midi_file))
+    melody_data = import_midi(str(midi_file), track=track)
     if melody_data is None:
         return None
     try:
@@ -340,16 +406,10 @@ def extract_tempo_changes_from_midi(midi_data: pretty_midi.PrettyMIDI) -> list[t
         tempo_changes = midi_data.get_tempo_changes()
         
         if len(tempo_changes[0]) > 0:
-            # Convert from ticks to seconds
-            tempo_times_ticks = tempo_changes[0]
-            tempo_values_bpm = tempo_changes[1]
-            
-            # Convert tick times to seconds
-            tempo_times_seconds = []
-            for tick_time in tempo_times_ticks:
-                seconds = midi_data.tick_to_time(tick_time)
-                tempo_times_seconds.append(seconds)
-            
+            # get_tempo_changes() already returns times in seconds.
+            tempo_times_seconds = [float(t) for t in tempo_changes[0]]
+            tempo_values_bpm = [float(b) for b in tempo_changes[1]]
+
             tempo_changes_list = list(zip(tempo_times_seconds, tempo_values_bpm))
             logger.debug(f"Extracted {len(tempo_changes_list)} tempo changes from MIDI")
             return tempo_changes_list

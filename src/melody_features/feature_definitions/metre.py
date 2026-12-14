@@ -279,7 +279,7 @@ def syncopicity(melody: Melody) -> float:
 
     iois = []
     for i in range(n_notes - 1):
-        iois.append(melody.starts[i + 1] - melody.starts[i])
+        iois.append(melody.nominal_starts[i + 1] - melody.nominal_starts[i])
     iois.append(0)
 
     for level_idx in range(len(levels) - 1):
@@ -289,7 +289,7 @@ def syncopicity(melody: Melody) -> float:
         syncopation_count = 0
         tolerance = 0.01
 
-        for note_idx, start_time in enumerate(melody.starts):
+        for note_idx, start_time in enumerate(melody.nominal_starts):
             position_in_level = start_time % level_duration
             on_current_grid = position_in_level < tolerance or position_in_level > (level_duration - tolerance)
 

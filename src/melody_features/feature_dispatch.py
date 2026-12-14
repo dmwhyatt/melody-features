@@ -20,12 +20,21 @@ def invoke_feature(
         return func(melody)
 
     kwargs = {}
+    # Features that take `tempo` without the tempo map convert seconds to
+    # quarter notes as ``seconds * tempo / 60``. Give them times on a single
+    # tempo time line so that this holds across tempo changes (#36).
+    nominal = (
+        "tempo" in sig.parameters
+        and "tempo_changes" not in sig.parameters
+        and getattr(func, "timing", None) != "seconds"
+        and hasattr(melody, "nominal_starts")
+    )
     if "pitches" in sig.parameters:
         kwargs["pitches"] = melody.pitches
     if "starts" in sig.parameters:
-        kwargs["starts"] = melody.starts
+        kwargs["starts"] = melody.nominal_starts if nominal else melody.starts
     if "ends" in sig.parameters:
-        kwargs["ends"] = melody.ends
+        kwargs["ends"] = melody.nominal_ends if nominal else melody.ends
     if "tempo" in sig.parameters:
         kwargs["tempo"] = melody.tempo
     if "tempo_changes" in sig.parameters:

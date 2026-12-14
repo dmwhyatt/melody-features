@@ -84,14 +84,16 @@ def _durations_sec(melody: Melody) -> np.ndarray:
 
 
 def _onsets_beats(melody: Melody) -> np.ndarray:
-    onsets_sec = _onsets_sec(melody)
+    onsets_sec = np.asarray(melody.nominal_starts, dtype=float)
     if onsets_sec.size == 0:
         return onsets_sec
     return (onsets_sec - onsets_sec[0]) * melody.tempo / 60.0
 
 
 def _durations_beats(melody: Melody) -> np.ndarray:
-    return np.asarray(_get_durations(melody.starts, melody.ends, melody.tempo), dtype=float)
+    return np.asarray(
+        _get_durations(melody.nominal_starts, melody.nominal_ends, melody.tempo), dtype=float
+    )
 
 
 def _local_unbalance(

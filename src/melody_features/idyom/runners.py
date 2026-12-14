@@ -25,7 +25,9 @@ def _write_melody_to_midi(melody: Melody, dest_path: str) -> None:
 
     pm = pretty_midi.PrettyMIDI(initial_tempo=melody.tempo)
     instrument = pretty_midi.Instrument(program=0)
-    for pitch, start, end in zip(melody.pitches, melody.starts, melody.ends):
+    # Written at one tempo, so note positions in beats must come from the
+    # tempo map rather than from seconds at the initial tempo (#36).
+    for pitch, start, end in zip(melody.pitches, melody.nominal_starts, melody.nominal_ends):
         instrument.notes.append(
             pretty_midi.Note(velocity=80, pitch=pitch, start=start, end=end)
         )
@@ -428,9 +430,15 @@ def create_temp_midi_with_key_signature(
     return temp_dir
 
 def _run_idyom_analysis(
-    input: FeatureInput, config: Config
+    input: FeatureInput,
+    config: Config,
+    melody_data_list: Optional[List[dict]] = None,
 ) -> Dict[str, dict]:
     """Run IDyOM analysis for all configurations.
+
+    IDyOM sees exactly the melodies the feature pipeline analyses, in
+    `melody_num` order, so results keyed by melody number join to the right
+    rows even when inputs are reordered or skipped (#12).
 
     Parameters
     ----------
@@ -439,56 +447,55 @@ def _run_idyom_analysis(
         objects, or single MIDI file path
     config : Config
         Configuration object containing IDyOM settings
+    melody_data_list : list of dict, optional
+        The validated melodies from `_load_melody_data(input)`, each with a
+        `melody_num`. Loaded from `input` when not given.
 
     Returns
     -------
     Dict[str, dict]
-        Dictionary mapping IDyOM configuration names to their results
+        Dictionary mapping IDyOM configuration names to their results, each
+        keyed by `str(melody_num)`
     """
+    from ..pipeline.loading import _load_melody_data
+
     logger = logging.getLogger("melody_features")
     idyom_results_dict = {}
     from melody_features import features as features_module
 
-    temp_dir = None
-    if _is_melody_list(input):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
+    if melody_data_list is None:
         try:
-            for i, melody in enumerate(input):
-                temp_file_path = os.path.join(temp_dir, f"file_{i+1:04d}.mid")
-                _write_melody_to_midi(melody, temp_file_path)
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
+            melody_data_list = _load_melody_data(input)
+        except (FileNotFoundError, ValueError) as e:
+            logger.error(f"Unsupported input for IDyOM: {e}")
             return {}
-    elif isinstance(input, list):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
-        try:
-            for i, file_path in enumerate(input):
-                if isinstance(file_path, (str, os.PathLike)) and str(file_path).lower().endswith(('.mid', '.midi')):
-                    import shutil
-                    file_ext = os.path.splitext(str(file_path))[1]
-                    temp_file_path = os.path.join(temp_dir, f"file_{i+1:04d}{file_ext}")
-                    shutil.copy2(str(file_path), temp_file_path)
+    if not melody_data_list:
+        return {}
 
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
-            return {}
-    elif os.path.isdir(input):
-        idyom_input_path = input
-    elif isinstance(input, (str, os.PathLike)) and str(input).lower().endswith(('.mid', '.midi')):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
-        try:
-            import shutil
-            file_ext = os.path.splitext(str(input))[1]
-            temp_file_path = os.path.join(temp_dir, f"file_0001{file_ext}")
-            shutil.copy2(str(input), temp_file_path)
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
-            return {}
-    else:
-        logger.error(f"Unsupported input type for IDyOM: {type(input)}")
+    # Files are copied so that IDyOM can read their key signatures; melodies
+    # given as objects (or JSON) are written out from their note data.
+    copy_sources = not _is_melody_list(input)
+    temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
+    try:
+        # One file per retained melody, named by melody number. IDyOM results
+        # are mapped back by position in natural sort order, which is
+        # therefore melody_num order.
+        for melody_data in sorted(melody_data_list, key=lambda m: m["melody_num"]):
+            temp_file_path = os.path.join(temp_dir, f"file_{int(melody_data['melody_num']):06d}.mid")
+            source = melody_data.get("ID")
+            if (
+                copy_sources
+                and isinstance(source, str)
+                and source.lower().endswith((".mid", ".midi"))
+                and os.path.isfile(source)
+            ):
+                shutil.copy2(source, temp_file_path)
+            else:
+                _write_melody_to_midi(Melody(melody_data), temp_file_path)
+        idyom_input_path = temp_dir
+    except Exception as e:
+        logger.error(f"Error creating temporary directory for IDyOM: {e}")
+        shutil.rmtree(temp_dir, ignore_errors=True)
         return {}
 
     for idyom_name, idyom_config in config.idyom.items():
@@ -513,12 +520,10 @@ def _run_idyom_analysis(
             logger.error(f"Failed to run IDyOM for '{idyom_name}': {e}")
             idyom_results_dict[idyom_name] = {}
 
-    # Clean up temporary directory if it was created
-    if temp_dir is not None:
-        try:
-            shutil.rmtree(temp_dir)
-        except Exception as e:
-            logger.warning(f"Could not clean up temporary IDyOM directory: {e}")
+    try:
+        shutil.rmtree(temp_dir)
+    except Exception as e:
+        logger.warning(f"Could not clean up temporary IDyOM directory: {e}")
 
     return idyom_results_dict
 

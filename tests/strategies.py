@@ -44,3 +44,22 @@ def at_tempo(melody: dict, bpm: float) -> dict:
         ends=[t * scale for t in melody["ends"]],
         tempo=float(bpm),
     )
+
+
+def with_tempo_change(melody: dict, bpm: float, at_quarter: float) -> dict:
+    """The same notated melody, at 60 BPM until ``at_quarter`` and ``bpm`` after.
+
+    The input must be at 60 BPM. Notes keep their positions in quarter notes;
+    only their times in seconds change.
+    """
+    scale = 60.0 / bpm
+
+    def seconds(q):
+        return q if q <= at_quarter else at_quarter + (q - at_quarter) * scale
+
+    return dict(
+        melody,
+        starts=[seconds(t) for t in melody["starts"]],
+        ends=[seconds(t) for t in melody["ends"]],
+        tempo_changes=[(0.0, 60.0), (float(at_quarter), float(bpm))],
+    )

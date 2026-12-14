@@ -387,6 +387,8 @@ def _complebm_components(
     starts: tuple[float, ...],
     ends: tuple[float, ...],
     tempo: float,
+    nominal_starts: tuple[float, ...] | None = None,
+    nominal_ends: tuple[float, ...] | None = None,
 ) -> "_ComplebmComponents":
     """Cached shared inputs for `complebm_pitch`/`complebm_rhythm`/`complebm_optimal`.
 
@@ -400,6 +402,9 @@ def _complebm_components(
     distribution that its caller had just computed. Caching it here, keyed
     on the melody's hashable pitch/timing data, means it's computed once
     per melody no matter how many of the three features ask for it.
+
+    `nominal_starts`/`nominal_ends` (see `Melody.nominal_starts`) are used for
+    the quarter-note duration categories; everything else uses seconds.
     """
     pitches_l = list(pitches)
     starts_l = list(starts)
@@ -415,7 +420,13 @@ def _complebm_components(
     intervals = np.diff(np.asarray(pitches_l, dtype=float))
     aveint = float(np.mean(intervals)) if len(intervals) else 0.0
 
-    dud = midi_toolbox_entropy(_durdist1_vector(starts_l, ends_l, tempo))
+    dud = midi_toolbox_entropy(
+        _durdist1_vector(
+            list(nominal_starts) if nominal_starts is not None else starts_l,
+            list(nominal_ends) if nominal_ends is not None else ends_l,
+            tempo,
+        )
+    )
     noteden = _notedensity_seconds(starts_l)
     du_sec = [float(e) - float(s) for s, e in zip(starts_l, ends_l) if float(e) > float(s)]
     if len(du_sec) > 1:
@@ -458,6 +469,8 @@ def _complebm(melody: Melody, method: str = 'o') -> float:
         tuple(float(s) for s in starts),
         tuple(float(e) for e in ends),
         float(melody.tempo),
+        tuple(float(s) for s in melody.nominal_starts),
+        tuple(float(e) for e in melody.nominal_ends),
     )
     pcd = components.pcd
     ivd = components.ivd
