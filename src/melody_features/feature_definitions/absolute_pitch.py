@@ -12,7 +12,7 @@ from ..feature_histogram import PitchHistogram
 from ..algorithms.pitch_spelling import estimate_spelling_from_melody as _estimate_spelling_from_melody
 from ..core.representations import Melody
 from ..feature_utils import mean_and_std, population_mean_and_std, prevalence_of_mode, relative_prevalence_top_two
-from ..utils.stats import get_mode, range_func
+from ..utils.stats import finite_values, get_mode, range_func
 
 
 __all__ = [
@@ -366,7 +366,9 @@ def tessitura(pitches: list[int]) -> list[float]:
 @pitch
 def mean_tessitura(pitches: list[int]) -> float:
     """
-    The arithmetic mean of local `tessitura` values.
+    The arithmetic mean of the finite local `tessitura` values. A note after
+    an opening run of one repeated pitch has infinite tessitura (the history
+    has no spread); such values are left out (#38).
     
     Parameters
     ----------
@@ -378,7 +380,7 @@ def mean_tessitura(pitches: list[int]) -> float:
     float
         Mean tessitura value
     """
-    mean, _ = mean_and_std(tessitura(pitches))
+    mean, _ = mean_and_std(finite_values(tessitura(pitches)))
     return mean
 
 @midi_toolbox
@@ -386,7 +388,8 @@ def mean_tessitura(pitches: list[int]) -> float:
 @pitch
 def tessitura_std(pitches: list[int]) -> float:
     """
-    The standard deviation of the sequence of `tessitura` values.
+    The sample standard deviation of the finite `tessitura` values, leaving
+    out infinite values as `mean_tessitura` does.
     
     Parameters
     ----------
@@ -398,7 +401,7 @@ def tessitura_std(pitches: list[int]) -> float:
     float
         Standard deviation of tessitura values
     """
-    _, std = mean_and_std(tessitura(pitches))
+    _, std = mean_and_std(finite_values(tessitura(pitches)))
     return std
 
 @jsymbolic

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from melody_features.algorithms.meter_estimation import duration_accent
+from melody_features.algorithms.narmour import narmour_vector
 from melody_features.core.representations import Melody
 from melody_features.feature_definitions.pitch_class import _pcdist2_matrix, pcdist2
 from melody_features.feature_definitions.pitch_interval import (
@@ -24,6 +25,26 @@ from melody_features.io.midi import import_midi
 REFERENCE_CSV = Path(__file__).parent / "miditoolbox_reference_values.csv"
 
 EXCLUDED_FEATURES = frozenset({"comb_contour_matrix", "get_comb_contour_matrix"})
+
+# Deliberate deviations from the MIDI Toolbox reference export (#38):
+#
+# * The reference's narmour_* columns are the score of the final three notes;
+#   the features are now the mean over all three-note groups (D13). The
+#   per-note vector is still MIDI Toolbox's, so its last value is compared.
+# * Where MIDI Toolbox's mobility/tessitura vectors contain NaN or Inf (a
+#   melody opening with a repeated pitch), its summaries are NaN/Inf; ours
+#   summarise the finite values. The reference also exports an empty
+#   mobility vector there, while ours keeps one value per note.
+# * The reference's ivdirdist1 export keeps only positive biases; ours also
+#   keeps negative and zero biases (#20), so only the positive ones compare.
+NARMOUR_FINAL_TONE = {
+    "narmour_closure": "cl",
+    "narmour_intervallic_difference": "id",
+    "narmour_proximity": "pr",
+    "narmour_registral_direction": "rd",
+    "narmour_registral_return": "rr",
+}
+FINITE_SUMMARIES = frozenset({"mean_mobility", "mobility_std", "mean_tessitura", "tessitura_std"})
 
 SCALAR_FEATURES = (
     "ambitus",
@@ -282,7 +303,14 @@ def test_miditoolbox_scalars_match_reference(midi_path: str, scalar_reference_da
     failures = []
     for feature_name in SCALAR_FEATURES:
         expected = expected_row[feature_name]
-        actual = float(computed[feature_name])
+        if feature_name in NARMOUR_FINAL_TONE:
+            actual = narmour_vector(melody.pitches, NARMOUR_FINAL_TONE[feature_name])[-1]
+        else:
+            actual = float(computed[feature_name])
+        if feature_name in FINITE_SUMMARIES and not math.isfinite(expected):
+            if not math.isfinite(actual):
+                failures.append(f"{feature_name}: expected a finite summary, got {actual}")
+            continue
         tolerance = 1e-10 if expected == 0.0 else abs(expected) * 0.01
         if not _values_match(expected, actual, tolerance):
             failures.append(
@@ -304,7 +332,10 @@ def test_miditoolbox_distributions_match_reference(
 
     failures = []
     for feature_name in DISTRIBUTION_FEATURES:
-        actual = encode_distribution(computed[feature_name])
+        computed_dist = computed[feature_name]
+        if feature_name == "ivdirdist1":
+            computed_dist = {k: v for k, v in computed_dist.items() if v > 0}
+        actual = encode_distribution(computed_dist)
         expected = expected_row[feature_name]
         failures.extend(_distribution_failures(feature_name, expected, actual))
 
@@ -324,6 +355,10 @@ def test_miditoolbox_sequences_match_reference(
     for feature_name in SEQUENCE_FEATURES:
         actual = [float(value) for value in computed[feature_name]]
         expected = expected_row[feature_name]
+        if feature_name == "mobility" and not expected:
+            if len(actual) != len(melody.pitches) or all(map(math.isfinite, actual)):
+                failures.append("mobility: expected one value per note, some undefined")
+            continue
         failures.extend(_sequence_failures(feature_name, expected, actual))
 
     assert not failures, "\n".join(failures)

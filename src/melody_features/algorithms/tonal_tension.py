@@ -460,10 +460,68 @@ def notes_to_idx(note_array):
     return note_idxs
 
 
+def _note_durations(note_array) -> np.ndarray:
+    _, duration_unit = get_time_units_from_note_array(note_array)
+    return np.asarray(note_array[duration_unit], dtype=float)
+
+
+def _infer_fifths_and_mode(note_array, tonality_vector=None):
+    """Key signature of the Krumhansl-Schmuckler key, weighted by duration (#38)."""
+    if tonality_vector is None:
+        pcs = np.mod(note_array["pitch"], 12).astype(int)
+        tonality_vector = compute_tonality_vector(pcs, _note_durations(note_array))
+    return best_key_from_tonality_vector(tonality_vector)
+
+
+def _file_fifths_and_mode(note_info):
+    """Key signature stored on a Melody, else read from the file it came from.
+
+    The Melody already holds the importer's key signature (with the
+    mode-aware fifths from #13), so the file is only read again for input
+    that has no stored key signature information.
+    """
+    key_sig_info = None
+    midi_data = getattr(note_info, "midi_data", None)
+    if isinstance(midi_data, dict):
+        key_sig_info = midi_data.get("key_signature_info")
+    if key_sig_info:
+        if key_sig_info.get("has_key_signature") and key_sig_info.get("fifths") is not None:
+            return int(key_sig_info["fifths"]), int(key_sig_info.get("mode") or 1)
+        return None
+    melody_id = getattr(note_info, "id", None)
+    if melody_id and isinstance(melody_id, str) and melody_id.lower().endswith((".mid", ".midi")):
+        try:
+            return extract_key_signature_from_midi(melody_id)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _resolve_fifths_and_mode(note_info, note_array, tonality_vector, key_estimation):
+    if key_estimation == "always_infer":
+        return _infer_fifths_and_mode(note_array, tonality_vector)
+    if key_estimation == "always_read_from_file":
+        from_file = _file_fifths_and_mode(note_info)
+        if from_file is None:
+            raise ValueError(
+                f"No key signature found in MIDI file: {getattr(note_info, 'id', None)}"
+            )
+        return from_file
+    if key_estimation == "infer_if_necessary":
+        from_file = _file_fifths_and_mode(note_info)
+        if from_file is not None:
+            return from_file
+        return _infer_fifths_and_mode(note_array, tonality_vector)
+    raise ValueError(
+        f"Invalid key_estimation value: {key_estimation}. Must be "
+        "'always_read_from_file', 'infer_if_necessary', or 'always_infer'"
+    )
+
+
 def prepare_note_array(
     note_info: Union[Melody, np.ndarray], 
     tonality_vector: Optional[list] = None, 
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> np.ndarray:
     """Prepare note array with pitch spelling and key signature information.
@@ -476,7 +534,8 @@ def prepare_note_array(
         Pre-computed tonality vector (list of (key_name, correlation) tuples)
     key_estimation : str, optional
         Key estimation strategy: "always_read_from_file", "infer_if_necessary", or "always_infer"
-        Default is "infer_if_necessary"
+        Default is "always_infer" (D12): MIDI key signatures are often
+        placeholders, so the key is inferred from the notes unless asked.
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
         Currently, only "krumhansl_schmuckler" is supported.
@@ -520,47 +579,9 @@ def prepare_note_array(
     key_signature_fields = ("ks_fifths", "ks_mode")
     needs_key_signature = len(set(key_signature_fields).difference(note_array.dtype.names)) > 0
 
-    fifths = None
-    mode = None
-    
-    # Determine key signature based on strategy
-    if key_estimation == "always_infer":
-        # Always estimate from pitch content, ignore MIDI file
-        pcs = np.mod(note_array["pitch"], 12).astype(int)
-        if tonality_vector is None:
-            tv = compute_tonality_vector(pcs)
-        else:
-            tv = tonality_vector
-        fifths, mode = best_key_from_tonality_vector(tv)
-    
-    elif key_estimation == "always_read_from_file":
-        
-        if hasattr(note_info, 'id') and note_info.id:
-            key_from_midi = extract_key_signature_from_midi(note_info.id)
-            if key_from_midi is not None:
-                fifths, mode = key_from_midi
-            else:
-                raise ValueError(f"No key signature found in MIDI file: {note_info.id}")
-        else:
-            raise ValueError("Cannot read key signature from file: no file path available")
-    
-    elif key_estimation == "infer_if_necessary":
-        
-        if hasattr(note_info, 'id') and note_info.id:
-            key_from_midi = extract_key_signature_from_midi(note_info.id)
-            if key_from_midi is not None:
-                fifths, mode = key_from_midi
-        
-        if fifths is None:
-            pcs = np.mod(note_array["pitch"], 12).astype(int)
-            if tonality_vector is None:
-                tv = compute_tonality_vector(pcs)
-            else:
-                tv = tonality_vector
-            fifths, mode = best_key_from_tonality_vector(tv)
-    
-    else:
-        raise ValueError(f"Invalid key_estimation value: {key_estimation}. Must be 'always_read_from_file', 'infer_if_necessary', or 'always_infer'")
+    fifths, mode = _resolve_fifths_and_mode(
+        note_info, note_array, tonality_vector, key_estimation
+    )
 
     if needs_key_signature and fifths is not None:
         note_array = add_field(note_array, [("ks_fifths", "i4"), ("ks_mode", "i4")])
@@ -632,7 +653,7 @@ def estimate_tonaltension(
     alpha=ALPHA,
     beta=BETA,
     tonality_vector=None,
-    key_estimation="infer_if_necessary",
+    key_estimation="always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ):
     """
@@ -677,7 +698,7 @@ def estimate_tonaltension(
         Beta.
     key_estimation : str, optional
         Key estimation strategy: "always_read_from_file", "infer_if_necessary", or "always_infer"
-        Default is "infer_if_necessary"
+        Default is "always_infer" (D12).
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
         Currently, only "krumhansl_schmuckler" is supported.
@@ -697,6 +718,51 @@ def estimate_tonaltension(
            (TENOR), Cambridge, UK.
     """
 
+    if key_finding_algorithm != "krumhansl_schmuckler":
+        raise NotImplementedError(
+            f"Key-finding algorithm '{key_finding_algorithm}' is not supported. "
+            f"Currently only 'krumhansl_schmuckler' is implemented."
+        )
+
+    base = ensure_notearray(note_info)
+    if len(base) == 0:
+        # No notes, no tension ribbons (an empty melody used to raise here).
+        onset_unit, _ = get_time_units_from_note_array(base)
+        return {onset_unit: [], "cloud_diameter": [], "cloud_momentum": [], "tensile_strain": []}
+
+    cache_key = None
+    if isinstance(ws, (int, float)) and isinstance(ss, (int, float, str)):
+        fifths, mode = _resolve_fifths_and_mode(note_info, base, tonality_vector, key_estimation)
+        cache_key = (
+            base.dtype.descr.__repr__(), base.tobytes(), int(fifths), int(mode),
+            float(ws), ss, float(scale_factor), tuple(np.asarray(w, dtype=float).tolist()),
+            float(alpha), float(beta),
+        )
+        cached = _TENSION_CACHE.get(cache_key)
+        if cached is not None:
+            return {name: list(values) for name, values in cached.items()}
+
+    result = _estimate_tonaltension(
+        note_info, ws, ss, scale_factor, w, alpha, beta,
+        tonality_vector, key_estimation, key_finding_algorithm,
+    )
+    if cache_key is not None:
+        if len(_TENSION_CACHE) >= _TENSION_CACHE_SIZE:
+            _TENSION_CACHE.pop(next(iter(_TENSION_CACHE)))
+        _TENSION_CACHE[cache_key] = {name: tuple(values) for name, values in result.items()}
+    return result
+
+
+# Tension ribbons are needed by seven features per melody; computing them once
+# per (notes, key, parameters) removes the repeated work (#41).
+_TENSION_CACHE: dict = {}
+_TENSION_CACHE_SIZE = 64
+
+
+def _estimate_tonaltension(
+    note_info, ws, ss, scale_factor, w, alpha, beta,
+    tonality_vector, key_estimation, key_finding_algorithm,
+):
     note_array = prepare_note_array(
         note_info,
         tonality_vector=tonality_vector,

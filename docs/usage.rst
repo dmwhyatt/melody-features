@@ -387,7 +387,7 @@ If you omit ``config``, sensible defaults are used:
 * **corpus:** bundled Pearce (2018) 903-melody set
 * **fantastic:** ``max_ngram_order=5``, ``phrase_gap=1.5``
 * **idyom:** four built-in runs (pitch/rhythm × short-term/long-term models)
-* **key_estimation:** ``"infer_if_necessary"``
+* **key_estimation:** ``"always_infer"``
 * **key_finding_algorithm:** ``"krumhansl_schmuckler"``
 
 FANTASTIC settings
@@ -528,7 +528,7 @@ Minimal single-run example
                corpus=None,
            )
        },
-       key_estimation="infer_if_necessary",
+       key_estimation="always_infer",
        # "always_read_from_file" | "infer_if_necessary" | "always_infer"
    )
 
@@ -555,10 +555,18 @@ Key estimation
 is obtained for tonality features, pitch spelling, and temporary MIDI written
 for IDyOM:
 
-* ``"infer_if_necessary"`` (default) — use a key signature from the MIDI file
-  when present; otherwise infer with the key-finding algorithm
+* ``"always_infer"`` (default) — ignore file keys and always infer from note
+  content. MIDI key signatures are often placeholders (every bundled Essen
+  file says major), so this is the default from 1.4.0.
+* ``"infer_if_necessary"`` — use a key signature from the MIDI file
+  when present; otherwise infer with the key-finding algorithm (the default
+  before 1.4.0)
 * ``"always_read_from_file"`` — require key metadata in the file; do not infer
-* ``"always_infer"`` — ignore file keys and always infer from note content
+
+Key-finding uses the Krumhansl–Schmuckler algorithm with each pitch class
+weighted by its total duration, as in Krumhansl (1990) and MIDI Toolbox's
+``kkkey``. Inferred keys are spelled conventionally (``"Bb major"``,
+``"f# minor"``).
 
 ``key_finding_algorithm`` is currently ``"krumhansl_schmuckler"`` only.
 
