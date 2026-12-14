@@ -148,9 +148,17 @@ def test_36_quarter_note_features_follow_the_tempo_map():
     assert call("npvi", melody) == pytest.approx(0.0)
 
 
-@pytest.mark.parametrize("name", ["multitrack_bass_first.mid", "multitrack_drums_first.mid"])
-def test_37_melody_track_is_chosen(name):
-    assert load_midi(FIXTURES / name).pitches == SCALE
+def test_37_drum_track_is_skipped():
+    assert load_midi(FIXTURES / "multitrack_drums_first.mid").pitches == SCALE
+
+
+def test_37_first_pitched_track_is_used_with_a_warning(caplog):
+    # Decided on PR 47: no guessing which pitched track is the melody; the
+    # first is used, the warning says so, and track= chooses another.
+    with caplog.at_level(logging.WARNING, logger="melody_features"):
+        melody = load_midi(FIXTURES / "multitrack_bass_first.mid")
+    assert melody.pitches == [36] * 4
+    assert "2 pitched tracks" in caplog.text
 
 
 @known_issue(37)

@@ -17,11 +17,10 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   the jSymbolic rest and beat-histogram features, and the MIDI written for
   IDyOM from `Melody` objects. Files without tempo changes give the same
   values as before (#36).
-- In a MIDI file with several tracks, drum tracks are skipped and the pitched
-  track with the highest mean pitch is analysed, with a warning naming it.
-  Previously the first track with notes was used, even a bass line or drums.
-  `load_midi` and `import_midi` take a `track` argument (index or name) to
-  choose another (#37).
+- In a MIDI file with several tracks, drum tracks are skipped. The first
+  pitched track is analysed as before, but a warning now names it when other
+  pitched tracks are ignored. `load_midi` and `import_midi` take a `track`
+  argument (index or name) to choose another (#37).
 - IDyOM scores are joined to the right melody. IDyOM now runs on exactly the
   melodies the feature pipeline keeps, in the same order, so reordered
   input lists, skipped files and duplicate file names no longer shift

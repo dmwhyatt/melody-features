@@ -28,8 +28,8 @@ def _select_melody_track(
 
     With ``track`` given, return that instrument (by index into
     ``instruments`` or by name). Otherwise skip drum instruments and return
-    the pitched instrument with the highest mean pitch, warning when other
-    pitched instruments with notes are discarded.
+    the first pitched instrument with notes, warning when other pitched
+    instruments with notes are discarded.
     """
     logger = logging.getLogger("melody_features")
 
@@ -53,14 +53,10 @@ def _select_melody_track(
     if len(pitched) == 1:
         return pitched[0]
 
-    def mean_pitch(inst):
-        return sum(note.pitch for note in inst.notes) / len(inst.notes)
-
-    # max() keeps the first of equal candidates, so ties go to file order.
-    chosen = max(pitched, key=mean_pitch)
+    chosen = pitched[0]
     logger.warning(
-        "%s has %d pitched tracks with notes; analysing track %d%s (highest mean "
-        "pitch) and ignoring the others. Pass track= to choose another.",
+        "%s has %d pitched tracks with notes; analysing track %d%s (the first) "
+        "and ignoring the others. Pass track= to choose another.",
         midi_file,
         len(pitched),
         instruments.index(chosen),
@@ -80,8 +76,7 @@ def import_midi(midi_file: str, track: Optional[Union[int, str]] = None) -> dict
         Which track to analyse: an index into the file's
         ``pretty_midi.PrettyMIDI(midi_file).instruments``, or an instrument
         name. By default drum tracks are skipped and, if several pitched
-        tracks have notes, the one with the highest mean pitch is used (with
-        a warning).
+        tracks have notes, the first is used (with a warning).
 
     Returns
     -------
