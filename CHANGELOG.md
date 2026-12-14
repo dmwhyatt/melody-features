@@ -95,7 +95,12 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   where that is usual (`Bb major`, not `A# major`). This affects `key`,
   `mode`, `referent`, `inscale`, `tonalness`, `tonal_clarity`,
   `tonal_spike`, `tonalness_histogram`, the scalar-passage features, tonal
-  tension and the key written for IDyOM (#38).
+  tension and the key written for IDyOM (#38). `temperley_likelihood` and
+  `key_entropy` take only pitches, so they still choose the key by note
+  count and can disagree with `mode` when note lengths differ. A melody
+  whose pitch classes are all equally weighted (e.g. a chromatic run) scores
+  0 for every key instead of making the tonality features fail, and an
+  unknown `key_estimation` raises a ValueError.
 - `temperley_likelihood` is deterministic: the central pitch is integrated
   over its prior instead of drawn at random. It still returns a probability;
   `log=True` returns the natural log-likelihood instead, which long melodies
