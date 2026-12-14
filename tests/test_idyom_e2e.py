@@ -41,6 +41,7 @@ def _ic_column(df, label):
 
 def test_short_term_model_gives_a_finite_ic_per_melody(tmp_path):
     config = mf.Config(
+        fantastic=mf.FantasticConfig(max_ngram_order=5, phrase_gap=1.5),
         idyom={
             "pitch_stm": mf.IDyOMConfig(
                 target_viewpoints=["cpitch"],
