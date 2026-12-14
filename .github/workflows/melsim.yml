@@ -48,14 +48,16 @@ jobs:
           r-cran-assertthat r-cran-ggplot2 r-cran-cba r-cran-jsonlite r-cran-purrrlyr \
           r-cran-xml r-cran-psych r-cran-dt r-cran-cli r-cran-plyr r-cran-rdpack \
           r-cran-checkmate r-cran-memoise r-cran-glue r-cran-data.table r-cran-readr \
-          r-cran-rcpp r-cran-bh r-cran-rlang
+          r-cran-rcpp r-cran-bh r-cran-rlang r-cran-testthat
 
     - name: Install remaining CRAN packages
       run: |
         sudo Rscript -e 'options(repos = "https://cloud.r-project.org", Ncpus = 4)' \
           -e 'need <- c("tuneR", "janitor", "tictoc", "emdist", "dtw")' \
           -e 'need <- need[!vapply(need, requireNamespace, logical(1), quietly = TRUE)]' \
-          -e 'if (length(need)) install.packages(need)'
+          -e 'if (length(need)) install.packages(need)' \
+          -e 'missing <- need[!vapply(need, requireNamespace, logical(1), quietly = TRUE)]' \
+          -e 'if (length(missing)) stop("could not install: ", paste(missing, collapse = ", "))'
 
     - name: Install melsim and its GitHub dependencies (pinned)
       run: |
