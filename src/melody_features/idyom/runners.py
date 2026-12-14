@@ -19,40 +19,70 @@ from .config import _DEFAULT_IDYOM_CONFIGS, _resolve_idyom_corpus
 from ..pipeline.loading import FeatureInput, _is_melody_list
 
 
-def _write_melody_to_midi(melody: Melody, dest_path: str) -> None:
-    """Write one melody to a MIDI file."""
-    import pretty_midi
+_MAJOR_KEYS = {
+    -7: "Cb", -6: "Gb", -5: "Db", -4: "Ab", -3: "Eb", -2: "Bb", -1: "F", 0: "C",
+    1: "G", 2: "D", 3: "A", 4: "E", 5: "B", 6: "F#", 7: "C#",
+}
+_MINOR_KEYS = {
+    -7: "Abm", -6: "Ebm", -5: "Bbm", -4: "Fm", -3: "Cm", -2: "Gm", -1: "Dm", 0: "Am",
+    1: "Em", 2: "Bm", 3: "F#m", 4: "C#m", 5: "G#m", 6: "D#m", 7: "A#m",
+}
 
-    pm = pretty_midi.PrettyMIDI(initial_tempo=melody.tempo)
-    instrument = pretty_midi.Instrument(program=0)
+
+def _write_melody_to_midi(melody: Melody, dest_path: str, ticks_per_beat: int = 480) -> None:
+    """Write exactly the melody's notes to a one-track MIDI file.
+
+    IDyOM must analyse the notes every other feature sees: the selected
+    track, sorted, with legato overlaps trimmed. The file keeps the melody's
+    tempo map, its time signature and, when the source had one, its first
+    key signature, so IDyOM reads the same metre and key.
+    """
+    import mido
+
+    from ..core.representations import seconds_to_quarter_notes
+
+    tempo_changes = sorted(melody.tempo_changes or [(0.0, melody.tempo)], key=lambda c: c[0])
+
+    def tick(seconds: float) -> int:
+        return int(round(seconds_to_quarter_notes([seconds], tempo_changes)[0] * ticks_per_beat))
+
+    events: list[tuple[int, int, mido.Message]] = []
+    numerator, denominator = melody.meter
+    events.append((0, 0, mido.MetaMessage("time_signature", numerator=numerator, denominator=denominator)))
+    if melody.has_key_signature and melody.key_fifths is not None:
+        keys = _MINOR_KEYS if melody.key_mode == -1 else _MAJOR_KEYS
+        key = keys.get(int(melody.key_fifths))
+        if key:
+            events.append((0, 0, mido.MetaMessage("key_signature", key=key)))
+    for time, bpm in tempo_changes:
+        events.append((tick(time), 0, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm))))
     for pitch, start, end in zip(melody.pitches, melody.starts, melody.ends):
-        instrument.notes.append(
-            pretty_midi.Note(velocity=80, pitch=pitch, start=start, end=end)
-        )
-    pm.instruments.append(instrument)
-    pm.write(dest_path)
+        on, off = tick(start), tick(end)
+        events.append((on, 2, mido.Message("note_on", note=pitch, velocity=80)))
+        events.append((max(off, on + 1), 1, mido.Message("note_off", note=pitch, velocity=0)))
+
+    track = mido.MidiTrack()
+    now = 0
+    for when, _, message in sorted(events, key=lambda e: (e[0], e[1])):
+        track.append(message.copy(time=when - now))
+        now = when
+    midi = mido.MidiFile(ticks_per_beat=ticks_per_beat)
+    midi.tracks.append(track)
+    midi.save(dest_path)
 
 
 def _melody_idyom_input_directory(melody: Melody) -> tuple[str, list[str]]:
-    """Build a one-melody MIDI directory for IDyOM. Returns (directory, paths to remove)."""
-    cleanup_paths: list[str] = []
-    melody_path = melody.id
-    if (
-        melody_path
-        and str(melody_path).lower().endswith((".mid", ".midi"))
-        and os.path.isfile(str(melody_path))
-    ):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_melody_")
-        cleanup_paths.append(temp_dir)
-        dest = os.path.join(temp_dir, os.path.basename(str(melody_path)))
-        shutil.copy2(str(melody_path), dest)
-        return temp_dir, cleanup_paths
+    """Build a one-melody MIDI directory for IDyOM. Returns (directory, paths to remove).
 
+    The melody's own notes are written out, never the source file, which may
+    hold other tracks or notes that import dropped or trimmed.
+    """
     temp_dir = tempfile.mkdtemp(prefix="idyom_melody_")
-    cleanup_paths.append(temp_dir)
-    temp_midi = os.path.join(temp_dir, "melody.mid")
-    _write_melody_to_midi(melody, temp_midi)
-    return temp_dir, cleanup_paths
+    name = os.path.basename(str(melody.id)) if melody.id else "melody.mid"
+    if not name.lower().endswith((".mid", ".midi")):
+        name = "melody.mid"
+    _write_melody_to_midi(melody, os.path.join(temp_dir, name))
+    return temp_dir, [temp_dir]
 
 def _idyom_mean_information_content(
     melody: Melody,

@@ -26,10 +26,21 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `track=` (index or name). Notes are ordered by onset. Overlaps of up to a
   1/32 note (`max_legato_overlap`, in quarter notes) are trimmed instead of
   making the file count as polyphonic; larger overlaps and notes that start
-  together are still rejected.
+  together are still rejected. `Melody` applies the same sorting and
+  trimming to notes given as a dict, JSON or `Melody.from_notes`, using
+  the import's `max_legato_overlap` when there was one, so every input path
+  gives features the same notes.
+- IDyOM is given the melody's own notes (the selected track, sorted and
+  trimmed), written with its tempo map, time signature and key signature,
+  not a copy of the source MIDI file (#37).
+- Tempo changes at the same time: the last one in the file applies, not the
+  fastest. A `track=` that is not an int or a name raises
+  `TrackSelectionError`. A stored time signature that cannot be read falls
+  back to 4/4 with a warning, as before 1.4.0.
 - `Melody.from_notes` rejects pitches outside 0–127, durations that are not
-  positive, onsets before 0 or out of order, non-positive tempi and
-  malformed time signatures (#37).
+  positive, onsets before 0 or out of order, non-positive tempi, tempo
+  changes at negative or non-finite times and malformed time signatures
+  (#37).
 - The default tempo is 120 BPM everywhere; `Melody` used 100 (#38).
 - IDyOM scores are joined to melodies by `melody_num`, which every input is
   given once when it is read. A list of paths in an order other than sorted,

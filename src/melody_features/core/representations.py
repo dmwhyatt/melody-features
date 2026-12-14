@@ -5,12 +5,17 @@ from MIDI sequence data.
 
 __author__ = "David Whyatt"
 import json
+import logging
 import math
 from bisect import bisect_right
 from typing import Optional
 
 DEFAULT_TEMPO = 120.0
 """Tempo in BPM used wherever none is given (#38)."""
+
+MAX_LEGATO_OVERLAP = 0.125
+"""Largest overlap, in quarter notes (a 1/32 note), treated as legato rather
+than polyphony (#37)."""
 
 
 def seconds_to_quarter_notes(
@@ -21,7 +26,10 @@ def seconds_to_quarter_notes(
     ``tempo_changes`` is a list of ``(time_in_seconds, bpm)``. The first tempo
     also applies before the first change.
     """
-    changes = sorted((float(t), float(bpm)) for t, bpm in tempo_changes) or [(0.0, DEFAULT_TEMPO)]
+    # Sort by time only: the sort is stable, so of several changes at the same
+    # time the last one in the file applies, as in a MIDI player.
+    changes = sorted(((float(t), float(bpm)) for t, bpm in tempo_changes), key=lambda c: c[0])
+    changes = changes or [(0.0, DEFAULT_TEMPO)]
     if changes[0][0] > 0.0:
         changes.insert(0, (0.0, changes[0][1]))
     change_times = [t for t, _ in changes]
@@ -34,6 +42,29 @@ def seconds_to_quarter_notes(
         i = max(bisect_right(change_times, float(time)) - 1, 0)
         result.append(quarters_at_change[i] + (float(time) - change_times[i]) * changes[i][1] / 60.0)
     return result
+
+
+def trim_legato_overlaps(
+    starts: list[float],
+    ends: list[float],
+    tempo_changes: list[tuple[float, float]],
+    max_overlap: float = MAX_LEGATO_OVERLAP,
+) -> list[float]:
+    """Return `ends` with small overlaps into the next note cut back.
+
+    Notes must be sorted by onset. A note that runs past the next onset by at
+    most `max_overlap` quarter notes ends at that onset instead. Larger
+    overlaps, and notes that start together, are left alone so that
+    `_check_is_monophonic` still rejects them.
+    """
+    beat_starts = seconds_to_quarter_notes(starts, tempo_changes)
+    beat_ends = seconds_to_quarter_notes(ends, tempo_changes)
+    trimmed = list(ends)
+    for i in range(1, len(starts)):
+        overlap = beat_ends[i - 1] - beat_starts[i]
+        if 0 < overlap <= max_overlap and starts[i] > starts[i - 1]:
+            trimmed[i - 1] = starts[i]
+    return trimmed
 
 
 def parse_time_signature(time_signature: str) -> tuple[int, int]:
@@ -79,9 +110,11 @@ def _validate_notes(pitches, starts, ends, tempo, tempo_changes) -> None:
                 f"Onsets must be in order: note {i} starts at {starts[i]}, "
                 f"before note {i - 1} at {starts[i - 1]}"
             )
-    for _, bpm in [(0.0, tempo), *tempo_changes]:
+    for time, bpm in [(0.0, tempo), *tempo_changes]:
         if not (math.isfinite(float(bpm)) and float(bpm) > 0):
             raise ValueError(f"Tempo must be positive, got {bpm}")
+        if not (math.isfinite(float(time)) and float(time) >= 0):
+            raise ValueError(f"Tempo change times must be finite and not negative, got {time}")
 
 
 def build_midi_sequence_string(
@@ -217,6 +250,32 @@ class Melody:
             self._channels = [int(channel) for channel in channels]
         else:
             self._channels = [1] * len(self._pitches)
+        self._normalise_notes()
+
+    def _normalise_notes(self) -> None:
+        """Sort notes by onset and trim legato overlaps, whatever the source (#37).
+
+        `import_midi` already does both, so for MIDI input this changes
+        nothing. Melodies built from a dict or JSON get the same treatment, so
+        every feature sees notes in onset order with legato overlaps removed.
+        The tolerance is `midi_data["max_legato_overlap"]` when given (as
+        `import_midi` records it), else `MAX_LEGATO_OVERLAP`.
+        """
+        order = sorted(range(len(self._starts)), key=lambda i: (self._starts[i], self._pitches[i]))
+        if order != list(range(len(order))):
+            self._pitches = [self._pitches[i] for i in order]
+            self._starts = [self._starts[i] for i in order]
+            self._ends = [self._ends[i] for i in order]
+            self._channels = [self._channels[i] for i in order]
+        if self.max_legato_overlap > 0 and len(self._starts) > 1:
+            self._ends = trim_legato_overlaps(
+                self._starts, self._ends, self._tempo_changes, self.max_legato_overlap
+            )
+
+    @property
+    def max_legato_overlap(self) -> float:
+        """Largest overlap, in quarter notes, trimmed as legato rather than polyphony."""
+        return float(self._midi_data.get("max_legato_overlap", MAX_LEGATO_OVERLAP))
 
     @staticmethod
     def _has_structured_note_lists(midi_data: dict) -> bool:
@@ -385,7 +444,13 @@ class Melody:
             return tuple(time_sig_info["first_time_signature"])
         if self._midi_data.get("time_signature"):
             # Data built by `build_midi_data` before 1.4.0 kept only the string (#15).
-            return parse_time_signature(self._midi_data["time_signature"])
+            try:
+                return parse_time_signature(self._midi_data["time_signature"])
+            except ValueError:
+                logging.getLogger("melody_features").warning(
+                    "Could not read time signature %r; using 4/4",
+                    self._midi_data["time_signature"],
+                )
         return (4, 4)  # Default to 4/4 if no information available
 
     @property
