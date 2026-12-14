@@ -41,8 +41,8 @@ NONDETERMINISTIC = {
 RTOL = 1e-6
 ATOL = 1e-9
 
-# Some columns turn a float into a discrete result: an argmax over bins, or
-# the sign of a sum. When the float is at a tie (or at zero) to within rounding
+# Some columns turn a float into a discrete result: an argmax over bins, the
+# sign of a sum, or a histogram bin. When the float is at a tie (or at zero) to within rounding
 # noise, the result depends on summation order, which differs between CPUs and
 # numpy versions. For these columns the tolerance is applied to the underlying
 # float instead: a differing value is accepted only when that row's float is at
@@ -57,6 +57,8 @@ PULSE_COLUMNS = {
 }
 # Sign of the summed interpolation-contour gradients.
 SIGN_OF_SUM_COLUMNS = {"contour.interpolation_contour_global_direction"}
+# Equal-width histogram (``histogram_bins``) of the 24 key correlations.
+KEY_CORRELATION_HISTOGRAM_COLUMNS = {"tonality.tonalness_histogram"}
 
 
 def essen_sample() -> list[str]:
@@ -182,11 +184,30 @@ def _gradient_sum_is_zero(part: str, name: str) -> bool:
     return abs(sum(gradients)) <= ATOL * scale
 
 
+def _value_on_bin_edge(part: str, name: str) -> bool:
+    """Whether a key correlation lies on an interior histogram bin edge within tolerance."""
+    from melody_features.feature_definitions.tonality import compute_tonality_vector
+
+    melody = _melody(part, name)
+    values = np.array([v for _, v in compute_tonality_vector([p % 12 for p in melody.pitches])])
+    num_bins = 24
+    _, edges = np.histogram(values, bins=num_bins)
+    width = edges[1] - edges[0]
+    if width <= 0:
+        return False
+    positions = (values - edges[0]) / width
+    nearest = np.round(positions)
+    interior = (nearest > 0) & (nearest < num_bins)
+    return bool(np.any(interior & (np.abs(positions - nearest) <= RTOL)))
+
+
 def _ambiguous(part: str, name: str, col: str) -> bool:
     """Whether a difference in this row and column is rounding noise at a tie."""
     try:
         if col in SIGN_OF_SUM_COLUMNS:
             return _gradient_sum_is_zero(part, name)
+        if col in KEY_CORRELATION_HISTOGRAM_COLUMNS:
+            return _value_on_bin_edge(part, name)
         base = col.removesuffix("_tempo_standardized")
         if base in PULSE_COLUMNS:
             return _histogram_has_tie(part, name, standardized=base != col)
