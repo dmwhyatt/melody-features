@@ -194,7 +194,7 @@ def corpus_fingerprint(directory: Union[str, os.PathLike]) -> str:
     directory = Path(directory).resolve()
     digest = hashlib.sha256()
     for path in natsorted(list_midi_files(directory)):
-        path = Path(path)
+        path = Path(path).resolve()
         digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())

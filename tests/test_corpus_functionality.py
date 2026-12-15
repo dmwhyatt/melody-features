@@ -390,3 +390,18 @@ class TestMidiToCorpusStatsWorkflow:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_corpus_fingerprint_through_a_linked_directory(tmp_path):
+    """On macOS the temporary directory is reached through a link (/var -> /private/var)."""
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    real = tmp_path / "real"
+    real.mkdir()
+    fixture = next((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))
+    shutil.copy(fixture, real / "a.mid")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert corpus_fingerprint(link) == corpus_fingerprint(real)
