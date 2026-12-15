@@ -667,17 +667,27 @@ def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
         Melodies with fewer than two notes give 1.0 (0.0 with ``log=True``):
         no note is predicted. Before 1.4.0 the result came from one random
         draw of the central pitch.
+
+    Raises
+    ------
+    ValueError
+        If a pitch is not a whole MIDI note number from 0 to 127.
     """
+    for pitch in pitches:
+        if not (float(pitch).is_integer() and 0 <= pitch <= 127):
+            raise ValueError(f"Pitches must be MIDI note numbers 0-127, got {pitch}")
     if len(pitches) < 2:
         return 0.0 if log else 1.0
 
-    notes_ints = np.arange(0, 120, 1)
+    # Every MIDI pitch, so any note can be looked up and the profiles are
+    # normalised over the whole MIDI range.
+    notes_ints = np.arange(0, 128, 1)
     key_profile = np.array(
         [0.184, 0.001, 0.155, 0.003, 0.191, 0.109, 0.005, 0.214, 0.001, 0.078, 0.004, 0.055]
         if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]
         else [0.192, 0.005, 0.149, 0.179, 0.002, 0.144, 0.002, 0.201, 0.038, 0.012, 0.053, 0.022]
     )
-    key_profile = np.tile(key_profile, 10)
+    key_profile = np.resize(key_profile, len(notes_ints))  # repeat by pitch class
 
     central_prior = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
     central_prior = central_prior / central_prior.sum()
