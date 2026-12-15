@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 
 from melody_features import features as F
 from melody_features.core.representations import Melody
-from tests.strategies import at_tempo, melodies
+from tests.strategies import at_tempo, melodies, tempo_maps, with_tempo_map
 
 
 def as_melody(m: dict) -> Melody:
@@ -52,19 +52,41 @@ def test_slowing_down_scales_inter_onset_intervals(m, factor):
 QUARTER_NOTE_FEATURES = [
     "mean_rhythmic_value",
     "number_of_unique_durations",
+    "number_of_different_rhythmic_values_present",
+    "longest_rhythmic_value",
     "npvi",
     "duration_range",
     "modal_duration",
+    "durdist1",
+    "mean_rhythmic_value_run_length",
+    "half_duration_transitions",
+    "complete_rests_fraction",
+    "longest_complete_rest",
+    "mean_complete_rest_duration",
+    "note_density_per_quarter_note",
+    "syncopicity",
 ]
+
+
+def _assert_same(a, b):
+    if isinstance(a, dict):
+        assert a.keys() == b.keys(), (a, b)
+        a, b = list(a.values()), list(b.values())
+    assert a == pytest.approx(b), (a, b)
 
 
 @pytest.mark.parametrize("name", QUARTER_NOTE_FEATURES)
 @given(m=melodies(min_notes=2), bpm=st.sampled_from([30, 120, 240]))
 def test_quarter_note_features_do_not_depend_on_a_constant_tempo(name, m, bpm):
-    # The same notation at a different constant tempo. #36 covers tempo
-    # changes within a melody, which these features do not handle yet.
-    a, b = call(name, m), call(name, at_tempo(m, bpm))
-    assert a == pytest.approx(b), (a, b)
+    # The same notation at a different constant tempo.
+    _assert_same(call(name, m), call(name, at_tempo(m, bpm)))
+
+
+@pytest.mark.parametrize("name", QUARTER_NOTE_FEATURES)
+@given(m=melodies(min_notes=2), tempo_map=tempo_maps())
+def test_quarter_note_features_follow_tempo_changes(name, m, tempo_map):
+    # The same notation played with tempo changes, mid-note included (#36).
+    _assert_same(call(name, m), call(name, with_tempo_map(m, tempo_map)))
 
 
 @given(melodies())

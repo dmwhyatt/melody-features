@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
 
@@ -43,6 +41,7 @@ def mobility_vector(pitches: list[int]) -> list[float]:
     result = np.abs(np.concatenate([[0.0], y]))
     if len(result) > n:
         result = result[:n]
-    if len(result) > 3 and math.isnan(result[3]):
-        return []
+    # MIDI Toolbox leaves NaN where the correlation is undefined (e.g. after a
+    # repeated opening pitch). The vector keeps those values; summaries skip
+    # them (#38).
     return [float(value) for value in result]

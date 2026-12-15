@@ -22,8 +22,11 @@ def histogram_bins(values, num_bins: int) -> dict[str, int]:
     Returns
     -------
     dict[str, int]
-        Dictionary mapping bin range strings (e.g. '1.00-2.00') to counts.
-        Returns empty dictionary for empty input.
+        Dictionary mapping bin range strings (e.g. '1.00-2.00') to counts,
+        one entry per bin, so the counts always sum to the number of values.
+        Edges are shown with two decimals, or with as many more as needed to
+        keep the labels of narrow bins distinct. Returns an empty dictionary
+        for empty input.
 
     Raises
     ------
@@ -43,16 +46,18 @@ def histogram_bins(values, num_bins: int) -> dict[str, int]:
     # Calculate histogram
     counts, bin_edges = np.histogram(values, bins=num_bins)
 
-    # Create dictionary with formatted bin ranges as keys
-    result = {}
-    for i, (count, edge) in enumerate(zip(counts, bin_edges)):
-        bin_label = f"{edge:.2f}-{bin_edges[i+1]:.2f}"
-        result[bin_label] = int(count)  # Convert count to integer
+    # Label each bin with its range. Two decimals is enough for most data, but
+    # narrower bins would get identical labels and overwrite each other's
+    # counts (#25), so use the fewest decimals that keep every edge distinct.
+    for decimals in range(2, 16):
+        edges = [f"{edge:.{decimals}f}" for edge in bin_edges]
+        if len(set(edges)) == len(edges):
+            break
+    else:
+        edges = [repr(float(edge)) for edge in bin_edges]
+    labels = [f"{low}-{high}" for low, high in zip(edges[:-1], edges[1:])]
 
-    return result
-
-
-
+    return {label: int(count) for label, count in zip(labels, counts)}
 
 
 def kurtosis(values) -> float:

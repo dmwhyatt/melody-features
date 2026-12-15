@@ -19,46 +19,76 @@ from .config import _DEFAULT_IDYOM_CONFIGS, _resolve_idyom_corpus
 from ..pipeline.loading import FeatureInput, _is_melody_list
 
 
-def _write_melody_to_midi(melody: Melody, dest_path: str) -> None:
-    """Write one melody to a MIDI file."""
-    import pretty_midi
+_MAJOR_KEYS = {
+    -7: "Cb", -6: "Gb", -5: "Db", -4: "Ab", -3: "Eb", -2: "Bb", -1: "F", 0: "C",
+    1: "G", 2: "D", 3: "A", 4: "E", 5: "B", 6: "F#", 7: "C#",
+}
+_MINOR_KEYS = {
+    -7: "Abm", -6: "Ebm", -5: "Bbm", -4: "Fm", -3: "Cm", -2: "Gm", -1: "Dm", 0: "Am",
+    1: "Em", 2: "Bm", 3: "F#m", 4: "C#m", 5: "G#m", 6: "D#m", 7: "A#m",
+}
 
-    pm = pretty_midi.PrettyMIDI(initial_tempo=melody.tempo)
-    instrument = pretty_midi.Instrument(program=0)
+
+def _write_melody_to_midi(melody: Melody, dest_path: str, ticks_per_beat: int = 480) -> None:
+    """Write exactly the melody's notes to a one-track MIDI file.
+
+    IDyOM must analyse the notes every other feature sees: the selected
+    track, sorted, with legato overlaps trimmed. The file keeps the melody's
+    tempo map, its time signature and, when the source had one, its first
+    key signature, so IDyOM reads the same metre and key.
+    """
+    import mido
+
+    from ..core.representations import seconds_to_quarter_notes
+
+    tempo_changes = sorted(melody.tempo_changes or [(0.0, melody.tempo)], key=lambda c: c[0])
+
+    def tick(seconds: float) -> int:
+        return int(round(seconds_to_quarter_notes([seconds], tempo_changes)[0] * ticks_per_beat))
+
+    events: list[tuple[int, int, mido.Message]] = []
+    numerator, denominator = melody.meter
+    events.append((0, 0, mido.MetaMessage("time_signature", numerator=numerator, denominator=denominator)))
+    if melody.has_key_signature and melody.key_fifths is not None:
+        keys = _MINOR_KEYS if melody.key_mode == -1 else _MAJOR_KEYS
+        key = keys.get(int(melody.key_fifths))
+        if key:
+            events.append((0, 0, mido.MetaMessage("key_signature", key=key)))
+    for time, bpm in tempo_changes:
+        events.append((tick(time), 0, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm))))
     for pitch, start, end in zip(melody.pitches, melody.starts, melody.ends):
-        instrument.notes.append(
-            pretty_midi.Note(velocity=80, pitch=pitch, start=start, end=end)
-        )
-    pm.instruments.append(instrument)
-    pm.write(dest_path)
+        on, off = tick(start), tick(end)
+        events.append((on, 2, mido.Message("note_on", note=pitch, velocity=80)))
+        events.append((max(off, on + 1), 1, mido.Message("note_off", note=pitch, velocity=0)))
+
+    track = mido.MidiTrack()
+    now = 0
+    for when, _, message in sorted(events, key=lambda e: (e[0], e[1])):
+        track.append(message.copy(time=when - now))
+        now = when
+    midi = mido.MidiFile(ticks_per_beat=ticks_per_beat)
+    midi.tracks.append(track)
+    midi.save(dest_path)
 
 
 def _melody_idyom_input_directory(melody: Melody) -> tuple[str, list[str]]:
-    """Build a one-melody MIDI directory for IDyOM. Returns (directory, paths to remove)."""
-    cleanup_paths: list[str] = []
-    melody_path = melody.id
-    if (
-        melody_path
-        and str(melody_path).lower().endswith((".mid", ".midi"))
-        and os.path.isfile(str(melody_path))
-    ):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_melody_")
-        cleanup_paths.append(temp_dir)
-        dest = os.path.join(temp_dir, os.path.basename(str(melody_path)))
-        shutil.copy2(str(melody_path), dest)
-        return temp_dir, cleanup_paths
+    """Build a one-melody MIDI directory for IDyOM. Returns (directory, paths to remove).
 
+    The melody's own notes are written out, never the source file, which may
+    hold other tracks or notes that import dropped or trimmed.
+    """
     temp_dir = tempfile.mkdtemp(prefix="idyom_melody_")
-    cleanup_paths.append(temp_dir)
-    temp_midi = os.path.join(temp_dir, "melody.mid")
-    _write_melody_to_midi(melody, temp_midi)
-    return temp_dir, cleanup_paths
+    name = os.path.basename(str(melody.id)) if melody.id else "melody.mid"
+    if not name.lower().endswith((".mid", ".midi")):
+        name = "melody.mid"
+    _write_melody_to_midi(melody, os.path.join(temp_dir, name))
+    return temp_dir, [temp_dir]
 
 def _idyom_mean_information_content(
     melody: Melody,
     config_key: str,
     corpus: Optional[os.PathLike] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
 ) -> float:
     """Run IDyOM for one melody and return mean information content."""
     if config_key not in _DEFAULT_IDYOM_CONFIGS:
@@ -104,7 +134,7 @@ def get_idyom_results(
     ppm_order,
     corpus_path,
     experiment_name="IDyOM_Feature_Set_Results",
-    key_estimation="infer_if_necessary",
+    key_estimation="always_infer",
 ) -> dict:
     logger = logging.getLogger("melody_features")
     """Run IDyOM on the input MIDI directory and return mean information content for each melody.
@@ -297,10 +327,28 @@ def to_mido_key_string(key_name):
         root = key_name.replace(" major", "").strip().capitalize()
         return root
 
+def _remove_key_signatures(track) -> None:
+    """Remove key-signature messages from a mido track in place.
+
+    MIDI times are deltas from the previous event, so a removed message's
+    delta is added to the next message; every remaining event keeps its
+    absolute time (#16).
+    """
+    kept = []
+    carried = 0
+    for msg in track:
+        if msg.type == "key_signature":
+            carried += msg.time
+            continue
+        kept.append(msg.copy(time=msg.time + carried) if carried else msg)
+        carried = 0
+    track[:] = kept
+
+
 def create_temp_midi_with_key_signature(
     input_directory: str,
     temp_dir: str,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> str:
     """
@@ -388,7 +436,8 @@ def create_temp_midi_with_key_signature(
 
                     key_name, mode = infer_key_from_pitches(
                         melody.pitches,
-                        algorithm=key_finding_algorithm
+                        algorithm=key_finding_algorithm,
+                        durations=[e - s for s, e in zip(melody.starts, melody.ends)],
                     )
                     if key_name and mode:
                         detected_key = f"{key_name} {mode}"
@@ -401,9 +450,7 @@ def create_temp_midi_with_key_signature(
                     mido_key = to_mido_key_string(detected_key)
 
                     for track in mid.tracks:
-                        track[:] = [
-                            msg for msg in track if not (msg.type == "key_signature")
-                        ]
+                        _remove_key_signatures(track)
 
                     key_msg = MetaMessage("key_signature", key=mido_key, time=0)
                     mid.tracks[0].insert(0, key_msg)
@@ -428,9 +475,16 @@ def create_temp_midi_with_key_signature(
     return temp_dir
 
 def _run_idyom_analysis(
-    input: FeatureInput, config: Config
+    input: FeatureInput,
+    config: Config,
+    melody_data_list: Optional[List[dict]] = None,
 ) -> Dict[str, dict]:
     """Run IDyOM analysis for all configurations.
+
+    IDyOM is given exactly the melodies the feature pipeline analyses, one
+    temporary file per melody named by its `melody_num`, and its results are
+    keyed by that number. A melody that is reordered or skipped by the
+    pipeline therefore cannot receive another melody's score (#12).
 
     Parameters
     ----------
@@ -439,57 +493,51 @@ def _run_idyom_analysis(
         objects, or single MIDI file path
     config : Config
         Configuration object containing IDyOM settings
+    melody_data_list : list of dict, optional
+        The validated melodies, each with a `melody_num`, as returned by
+        `_load_melody_data(input)`. Loaded from `input` when not given.
 
     Returns
     -------
     Dict[str, dict]
-        Dictionary mapping IDyOM configuration names to their results
+        Dictionary mapping IDyOM configuration names to their results, each
+        keyed by `str(melody_num)`
     """
+    from ..pipeline.loading import _load_melody_data
+
     logger = logging.getLogger("melody_features")
     idyom_results_dict = {}
     from melody_features import features as features_module
 
-    temp_dir = None
-    if _is_melody_list(input):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
+    if melody_data_list is None:
         try:
-            for i, melody in enumerate(input):
-                temp_file_path = os.path.join(temp_dir, f"file_{i+1:04d}.mid")
-                _write_melody_to_midi(melody, temp_file_path)
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
+            melody_data_list = _load_melody_data(input)
+        except (FileNotFoundError, ValueError) as e:
+            logger.error(f"Unsupported input for IDyOM: {e}")
             return {}
-    elif isinstance(input, list):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
-        try:
-            for i, file_path in enumerate(input):
-                if isinstance(file_path, (str, os.PathLike)) and str(file_path).lower().endswith(('.mid', '.midi')):
-                    import shutil
-                    file_ext = os.path.splitext(str(file_path))[1]
-                    temp_file_path = os.path.join(temp_dir, f"file_{i+1:04d}{file_ext}")
-                    shutil.copy2(str(file_path), temp_file_path)
-
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
-            return {}
-    elif os.path.isdir(input):
-        idyom_input_path = input
-    elif isinstance(input, (str, os.PathLike)) and str(input).lower().endswith(('.mid', '.midi')):
-        temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
-        try:
-            import shutil
-            file_ext = os.path.splitext(str(input))[1]
-            temp_file_path = os.path.join(temp_dir, f"file_0001{file_ext}")
-            shutil.copy2(str(input), temp_file_path)
-            idyom_input_path = temp_dir
-        except Exception as e:
-            logger.error(f"Error creating temporary directory for IDyOM: {e}")
-            return {}
-    else:
-        logger.error(f"Unsupported input type for IDyOM: {type(input)}")
+    melody_data_list = sorted(melody_data_list, key=lambda m: m["melody_num"])
+    if not melody_data_list:
         return {}
+
+    # Each melody is written from its own notes (the analysed track, sorted
+    # and trimmed), with its tempo map, time signature and key signature, so
+    # IDyOM sees exactly what the other features see.
+    temp_dir = tempfile.mkdtemp(prefix="idyom_input_")
+    try:
+        for melody_data in melody_data_list:
+            temp_file_path = os.path.join(temp_dir, _idyom_file_name(melody_data["melody_num"]))
+            _write_melody_to_midi(Melody(melody_data), temp_file_path)
+    except Exception as e:
+        logger.error(f"Error creating temporary directory for IDyOM: {e}")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return {}
+
+    # get_idyom_results numbers melodies by their position among the files in
+    # natural sort order; the zero-padded names make that melody_num order.
+    position_to_num = {
+        str(position): str(melody_data["melody_num"])
+        for position, melody_data in enumerate(melody_data_list, 1)
+    }
 
     for idyom_name, idyom_config in config.idyom.items():
         idyom_corpus = _resolve_idyom_corpus(idyom_config, config_corpus=config.corpus)
@@ -499,7 +547,7 @@ def _run_idyom_analysis(
 
         try:
             idyom_results = features_module.get_idyom_results(
-                idyom_input_path,
+                temp_dir,
                 idyom_config.target_viewpoints,
                 idyom_config.source_viewpoints,
                 idyom_config.models,
@@ -508,19 +556,27 @@ def _run_idyom_analysis(
                 f"IDyOM_{idyom_name}_Results",
                 config.key_estimation,
             )
-            idyom_results_dict[idyom_name] = idyom_results
+            idyom_results_dict[idyom_name] = {
+                position_to_num[position]: values
+                for position, values in idyom_results.items()
+                if position in position_to_num
+            }
         except Exception as e:
             logger.error(f"Failed to run IDyOM for '{idyom_name}': {e}")
             idyom_results_dict[idyom_name] = {}
 
-    # Clean up temporary directory if it was created
-    if temp_dir is not None:
-        try:
-            shutil.rmtree(temp_dir)
-        except Exception as e:
-            logger.warning(f"Could not clean up temporary IDyOM directory: {e}")
+    try:
+        shutil.rmtree(temp_dir)
+    except Exception as e:
+        logger.warning(f"Could not clean up temporary IDyOM directory: {e}")
 
     return idyom_results_dict
+
+
+def _idyom_file_name(melody_num: int) -> str:
+    """Temporary IDyOM input file name for a melody; sorts in melody_num order."""
+    return f"melody_{int(melody_num):08d}.mid"
+
 
 def _cleanup_idyom_temp_output():
     """Clean up any existing IDyOM temporary output directory to prevent conflicts."""

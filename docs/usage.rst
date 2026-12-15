@@ -387,7 +387,7 @@ If you omit ``config``, sensible defaults are used:
 * **corpus:** bundled Pearce (2018) 903-melody set
 * **fantastic:** ``max_ngram_order=5``, ``phrase_gap=1.5``
 * **idyom:** four built-in runs (pitch/rhythm × short-term/long-term models)
-* **key_estimation:** ``"infer_if_necessary"``
+* **key_estimation:** ``"always_infer"``
 * **key_finding_algorithm:** ``"krumhansl_schmuckler"``
 
 FANTASTIC settings
@@ -528,7 +528,7 @@ Minimal single-run example
                corpus=None,
            )
        },
-       key_estimation="infer_if_necessary",
+       key_estimation="always_infer",
        # "always_read_from_file" | "infer_if_necessary" | "always_infer"
    )
 
@@ -555,10 +555,18 @@ Key estimation
 is obtained for tonality features, pitch spelling, and temporary MIDI written
 for IDyOM:
 
-* ``"infer_if_necessary"`` (default) — use a key signature from the MIDI file
-  when present; otherwise infer with the key-finding algorithm
+* ``"always_infer"`` (default) — ignore file keys and always infer from note
+  content. MIDI key signatures are often placeholders (every bundled Essen
+  file says major), so this is the default from 1.4.0.
+* ``"infer_if_necessary"`` — use a key signature from the MIDI file
+  when present; otherwise infer with the key-finding algorithm (the default
+  before 1.4.0)
 * ``"always_read_from_file"`` — require key metadata in the file; do not infer
-* ``"always_infer"`` — ignore file keys and always infer from note content
+
+Key-finding uses the Krumhansl–Schmuckler algorithm with each pitch class
+weighted by its total duration, as in Krumhansl (1990) and MIDI Toolbox's
+``kkkey``. Inferred keys are spelled conventionally (``"Bb major"``,
+``"F# minor"``).
 
 ``key_finding_algorithm`` is currently ``"krumhansl_schmuckler"`` only.
 
@@ -657,9 +665,24 @@ below are what happens under the hood, and what you can call yourself.
    :class:`~melody_features.melody_tokenizer.MType` (classified pitch interval
    × classified IOI ratio). Default scheme is ``"FANTASTIC"``; ``"SIMILE"``
    uses a coarser signed-interval map.
+   FANTASTIC preserves direction and groups major/minor variants, following
+   Table 1 and section 6.2.1 of `Müllensiefen (2009)
+   <https://www.doc.gold.ac.uk/isms/m4s/FANTASTIC_docs.pdf>`_. Integer pitch
+   codes are ``0`` for unison and signed ``1`` through ``9`` for second,
+   third, fourth, tritone, fifth, sixth, seventh, octave and larger-than-octave
+   intervals. Thus ascending and descending seconds have codes ``1`` and
+   ``-1``; minor and major seconds in the same direction share a code.
+   The rhythm code compares the durations of the two notes the interval
+   joins, as FANTASTIC does: ``1`` when the second is clearly shorter
+   (ratio below 0.8118987), ``2`` when they are similar, ``3`` when it is
+   clearly longer (ratio above 1.4945858). A note's duration runs to the next
+   onset, so a rest extends the note before it; the last note keeps its own
+   length.
 3. **N-gram counting** — accumulate m-type n-grams of order ``1`` …
-   ``max_ngram_order`` with
+   ``max_ngram_order`` separately within each phrase with
    :class:`~melody_features.ngram_counter.NGramCounter`.
+   Counts of the same type are summed across phrases; windows never span
+   a phrase boundary.
 4. **Lexical / corpus features** — lexical-diversity (m-type) measures use
    the melody’s own counts; distributional corpus features compare those
    counts to reference document frequencies from ``Config.corpus`` (or a
@@ -675,14 +698,160 @@ Inspect steps 1–3 directly:
 
    melody = load_midi("example.mid")
    tok = FantasticTokenizer()  # scheme="FANTASTIC" (or "SIMILE")
-   phrases = tok.segment_melody(melody, phrase_gap=1.5, units="quarters")
-   tokens = tok.tokenize_melody(melody.pitches, melody.starts, melody.ends)
-   counts = tok.ngram_counts()  # all orders counted during tokenize_melody
-
-   # Or count with an explicit counter / max order:
+   phrases = tok.tokenize_phrases(melody, phrase_gap=1.5)
+   counts = tok.ngram_counts()  # summed within-phrase counts, orders 1..5
+   # Or choose a maximum order explicitly:
    counter = NGramCounter()
-   counter.count_ngrams(tokens, max_order=5)
+   counter.count_sequences(phrases, max_order=5)
+   counts = counter.get_counts()
    bigrams = counter.get_counts(n=2)
+
+   # For a single phrase, tokenize_melody and count_ngrams remain available.
+   # Running tokenize_melody on each phrase from segment_melody is not the
+   # same: there a phrase's last note keeps its own length, whereas
+   # tokenize_phrases (and the corpus statistics) extend it to the next
+   # phrase's onset, so the last m-type of a phrase can differ.
+
+.. important::
+
+   The corrected FANTASTIC tokenizer changes token identities and derived
+   lexical/corpus statistics. Earlier versions discarded interval direction,
+   separated major/minor variants, and could count across phrase boundaries.
+   Phrase gaps now use the requested units and split before the note following
+   the gap. Automatically generated corpus caches use a filename that
+   includes a hash of the corpus path, the statistics format and every setting
+   (``<name>_<hash>_corpus_stats_f2_v3_...``), and record a fingerprint of
+   the corpus files, so a cache is rebuilt when the corpus changes and old
+   caches are not reused. Regenerate any
+   externally supplied corpus statistics and affected feature tables; integer
+   token codes in old files are not compatible with the corrected mapping.
+   Feature computation rejects missing or incompatible ``tokenizer_version``
+   metadata, a different ``phrase_gap``, or an ``n_range`` that does not cover
+   the requested orders. Rebuild statistics rather than editing their version
+   field. ``load_corpus_stats`` still permits inspection of legacy JSON files;
+   compatibility is enforced when the statistics are consumed.
+
+   Phrase-gap comparisons allow a numerical tolerance of ``1e-9`` in the
+   requested units, so roundoff at an exact threshold does not create a phrase
+   boundary. Both tokenization methods replace their cached counts; empty or
+   single-note input clears previous results.
+
+Lexical and corpus statistics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The m-type and corpus features follow the definitions in the FANTASTIC
+technical report (Müllensiefen, 2009). Each statistic is computed for every
+n-gram order separately and then averaged over the orders, where ``N`` is the
+number of n-gram tokens of that order, ``V`` the number of types, ``f`` a
+type's count and ``V1``/``V2`` the number of types occurring once/twice:
+
+* ``mean_entropy``: entropy of the n-gram distribution divided by
+  ``log2(N)`` (0 when ``N`` is 1);
+* ``mean_productivity``: ``V1 / N``;
+* ``simpsons_d``: ``sum(f (f - 1)) / (N (N - 1))``, over orders with
+  ``N > 1``;
+* ``yules_k``: ``10000 (sum(f**2) - N) / N**2``;
+* ``sichels_s``: ``V2 / V``;
+* ``honores_h``: ``100 ln(N) / (1 - V1 / V)``, over orders where some type
+  occurs more than once.
+
+Corpus statistics store, for every n-gram, the number of corpus melodies it
+occurs in (its document frequency), its total count and
+``sum(tf log2 tf)``, so that the global weight (``1 + sum(p log2 p) /
+log2(number of melodies)``) is exact. The ``df_*`` and ``tfidf_*`` features
+apply the same lexical statistics to the corpus document frequencies of a
+melody's n-grams and to their TF-IDF weights, where, as in FANTASTIC, the
+IDF is the number of corpus melodies divided by the document frequency,
+rounded (not its logarithm). An n-gram that the corpus does
+not contain has a global weight of 1.
+
+.. _fantastic-parity:
+
+Reproducing the FANTASTIC R code
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``get_all_features(..., fantastic_parity=True)`` (also accepted by
+``get_fantastic_features``, ``get_lexical_diversity_features`` and
+``get_corpus_features``) reproduces the output of FANTASTIC 1.0's R code
+instead of the documented definitions. It is meant for comparison with
+published FANTASTIC results, not as a better set of features.
+
+.. warning::
+
+   Parity reproduces the R code's bugs and quirks along with its results.
+   Several values under ``fantastic_parity=True`` do not mean what their
+   names say. Read the list below before analysing them. The default
+   (``fantastic_parity=False``) copies none of them: it follows the
+   documented definitions and fixes each of these bugs.
+
+What changes under parity:
+
+* only phrases of 3 to 23 notes are analysed; a melody with none has NaN
+  summary features and no m-type or corpus features;
+* summary features (pitch, interval, duration, tonality and contour
+  features) are computed on every phrase and averaged over the phrases; a
+  label takes the value of most phrases (ties go to the first in sorted
+  order);
+* m-type durations are sounding durations, so a rest does not lengthen the
+  note before it.
+
+Known bugs and quirks of the R code that parity reproduces:
+
+* **modal_interval and modal_duration are positions, not values.** The R
+  code returns where the most frequent value falls in the sorted list of
+  distinct values (``which(table(x) == max(table(x)))``), counted from 1,
+  and takes the last one on a tie. For intervals ``[-2, 0, 2, 2]`` it gives
+  3, not 2. Averaged over phrases, the result has no musical meaning.
+* **Duration transitions misclassify ratios.** Ratios of consecutive
+  durations are rounded to 2 decimal places and then compared:
+
+  - ``half_duration_transitions`` counts any ratio that rounds to 2, so a
+    dotted note followed by its undotted value (ratio 1.5) counts as a
+    half transition;
+  - ``dotted_duration_transitions`` never counts a 1:3 ratio (0.33 is not
+    equal to 1/3) and only counts ratios that round to 3.
+* **Key correlations weight pitch classes by pitch number.** Each note adds
+  its MIDI pitch times its duration to its pitch class, so higher notes
+  weigh more. This affects ``tonalness``, ``tonal_clarity``,
+  ``tonal_spike`` and ``mode``.
+* **Entropies use a fixed divisor.** ``pitch_entropy``, ``interval_entropy``
+  and ``duration_entropy`` are divided by log2 of 24, 23 and 24 (the phrase
+  length limit), whatever the length of the phrase. By default they are
+  divided by log2 of the number of notes (intervals), the largest entropy
+  that many values can have, so they run from 0 to 1.
+* **Interpolation contour.** A single interior turning point is ignored
+  (the R code counts the first note as a candidate and needs more than 2),
+  and so is a peak or trough whose two neighbours share a pitch, so an arch
+  such as 60 62 64 62 60 comes out flat.
+  Gradients are weighted by ``round(10 * seconds)``, so the features depend
+  on tempo and a segment shorter than 0.05 seconds is dropped. The global
+  direction is the sign of a sum of gradients; where the exact sum is 0,
+  rounding decides the sign, and it can differ between machines (R adds in
+  long double, which is plain double on Apple silicon).
+* **Polynomial contour** is NaN for phrases longer than 30 seconds, and
+  zero for a phrase on one pitch. Where a polynomial fits a phrase exactly,
+  R's ``stepAIC`` stops with an error; melody-features picks the simplest
+  exact model instead.
+* **M-type statistics.** Simpson's D and Yule's K use the position in the
+  frequency spectrum where the formula uses the frequency, so they do not
+  measure repetition as defined. If any n-gram order has a single token,
+  Simpson's D is 0 for the whole melody. Honoré's H is
+  ``100 (ln N - V1 / V)`` (operator precedence; the definition is
+  ``100 ln N / (1 - V1 / V)``) and is 0 when no type occurs once.
+
+Two things in the R code are not reproduced: its melody-level averaging
+returns NA for every numeric feature under R 4.0 or later (character
+columns are no longer factors), and it stops on the first melody with no
+analysable phrase. melody-features follows what the code was meant to do.
+
+Corpus statistics record whether they were built with ``parity``, and
+features refuse statistics built the other way. A melody with no phrase of
+3 to 23 notes has NaN summary features under ``fantastic_parity=True``.
+
+The phrases are those of melody-features' own segmentation (gaps longer than
+``phrase_gap``), not Grouper's, which FANTASTIC reads from MelConv output.
+With the same phrases, the results match FANTASTIC's R code; this is checked
+on 29 reference melodies in ``tests/test_fantastic_reference.py``.
 
 Selective helpers that consume the same knobs (and optional ``corpus_stats``):
 

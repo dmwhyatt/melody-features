@@ -415,3 +415,16 @@ def narmour_scalar(pitches: list[int], principle: str) -> float:
     if not vector:
         return 0.0
     return float(vector[-1])
+
+
+def narmour_mean(pitches: list[int], principle: str) -> float:
+    """Mean Narmour score over every three-note group (#38, D13).
+
+    Averages the `narmour_vector` values of the notes that end a three-note
+    group, i.e. every note from the third onwards. Melodies with fewer than
+    three notes have no such group and score 0.0.
+    """
+    vector = narmour_vector(pitches, principle)
+    if len(vector) < 3:
+        return 0.0
+    return float(np.mean(vector[2:]))

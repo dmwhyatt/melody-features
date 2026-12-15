@@ -9,19 +9,88 @@ from mido.midifiles.meta import KeySignatureError
 from natsort import natsorted
 
 from ..algorithms.meter_estimation import estimate_meter, meter_to_time_signature
-from ..core.representations import Melody, build_midi_sequence_string
+from ..core.representations import DEFAULT_TEMPO, Melody, build_midi_sequence_string
+from ..utils.validation import MAX_LEGATO_OVERLAP, trim_legato_overlaps
 from ..utils.warnings import suppress_common_melody_warnings
 
 suppress_common_melody_warnings()
 
 
-def import_midi(midi_file: str) -> dict:
+class TrackSelectionError(ValueError):
+    """The ``track`` requested from a MIDI file does not exist."""
+
+
+def _select_melody_track(
+    instruments: list[pretty_midi.Instrument],
+    track: Optional[Union[int, str]],
+    midi_file: str,
+) -> Optional[pretty_midi.Instrument]:
+    """Choose the instrument to analyse.
+
+    With ``track`` given, return that instrument (by index into
+    ``instruments`` or by name). Otherwise skip drum instruments and return
+    the first pitched instrument with notes, warning when other pitched
+    instruments with notes are discarded.
+    """
+    logger = logging.getLogger("melody_features")
+
+    if track is not None:
+        if isinstance(track, bool) or not isinstance(track, (int, str)):
+            raise TrackSelectionError(
+                f"track must be an instrument index (int) or name (str), got {track!r}"
+            )
+        if isinstance(track, str):
+            named = [inst for inst in instruments if inst.name == track]
+            if not named:
+                names = [inst.name for inst in instruments]
+                raise TrackSelectionError(f"No track named {track!r} in {midi_file} (tracks: {names})")
+            return named[0]
+        if not -len(instruments) <= track < len(instruments):
+            raise TrackSelectionError(
+                f"Track index {track} out of range for {midi_file} "
+                f"({len(instruments)} instruments)"
+            )
+        return instruments[track]
+
+    pitched = [inst for inst in instruments if inst.notes and not inst.is_drum]
+    if not pitched:
+        return None
+    if len(pitched) == 1:
+        return pitched[0]
+
+    chosen = pitched[0]
+    logger.warning(
+        "%s has %d pitched tracks with notes; analysing track %d%s (the first) "
+        "and ignoring the others. Pass track= to choose another.",
+        midi_file,
+        len(pitched),
+        instruments.index(chosen),
+        f" ({chosen.name!r})" if chosen.name else "",
+    )
+    return chosen
+
+
+def import_midi(
+    midi_file: str,
+    track: Optional[Union[int, str]] = None,
+    max_legato_overlap: float = MAX_LEGATO_OVERLAP,
+) -> dict:
     """Import a MIDI file and return a dictionary with melody data.
 
     Parameters
     ----------
     midi_file : str
         Path to the MIDI file
+    track : int or str, optional
+        Which track to analyse: an index into the file's
+        ``pretty_midi.PrettyMIDI(midi_file).instruments``, or an instrument
+        name. By default drum tracks are skipped and, if several pitched
+        tracks have notes, the first is used (with a warning).
+    max_legato_overlap : float, optional
+        Notes are sorted by onset, and a note that overlaps the next one by at
+        most this many quarter notes (default 0.125, a 1/32 note) is cut back
+        to end where the next begins. Larger overlaps are kept, so the melody
+        is still treated as polyphonic. Pass 0 to keep every overlap (#37).
 
     Returns
     -------
@@ -33,6 +102,11 @@ def import_midi(midi_file: str) -> dict:
         - starts: List of note start times
         - ends: List of note end times
         Returns None if the file cannot be imported
+
+    Raises
+    ------
+    TrackSelectionError
+        If ``track`` names a track the file does not have.
     """
     logger = logging.getLogger("melody_features")
 
@@ -40,26 +114,25 @@ def import_midi(midi_file: str) -> dict:
         # Parse the MIDI file
         midi_data = pretty_midi.PrettyMIDI(midi_file)
 
-        # Get the first instrument with notes
-        melody_track = None
-        for instrument in midi_data.instruments:
-            if len(instrument.notes) > 0:
-                melody_track = instrument
-                break
+        melody_track = _select_melody_track(midi_data.instruments, track, midi_file)
 
-        if melody_track is None:
+        if melody_track is None or not melody_track.notes:
             logger.warning(f"No melody track found in {midi_file}")
             return None
 
-        # Extract note data
-        pitches = [note.pitch for note in melody_track.notes]
-        starts = [note.start for note in melody_track.notes]
-        ends = [note.end for note in melody_track.notes]
-
-        midi_sequence = build_midi_sequence_string(pitches, starts, ends)
+        # pretty_midi orders notes by note-off; order them by onset (#37).
+        notes = sorted(melody_track.notes, key=lambda note: (note.start, note.pitch))
+        pitches = [note.pitch for note in notes]
+        starts = [note.start for note in notes]
+        ends = [note.end for note in notes]
 
         tempo = extract_tempo_from_midi(midi_data)
         tempo_changes = extract_tempo_changes_from_midi(midi_data)
+
+        if max_legato_overlap > 0:
+            ends = trim_legato_overlaps(starts, ends, tempo_changes, max_legato_overlap)
+
+        midi_sequence = build_midi_sequence_string(pitches, starts, ends)
         
         time_sig_info = extract_time_signatures_from_midi(midi_data, starts, ends, pitches)
         
@@ -81,8 +154,11 @@ def import_midi(midi_file: str) -> dict:
             "time_signature_info": time_sig_info,
             "key_signature_info": key_sig_info,
             "total_duration": total_duration,
+            "max_legato_overlap": max_legato_overlap,
         }
 
+    except TrackSelectionError:
+        raise
     except (KeySignatureError, ValueError, IOError) as e:
         logger.warning(f"Could not import {midi_file}: {str(e)}")
         return None
@@ -91,20 +167,28 @@ def import_midi(midi_file: str) -> dict:
         return None
 
 
-def load_midi(midi_file: Union[str, os.PathLike]) -> Optional[Melody]:
+def load_midi(
+    midi_file: Union[str, os.PathLike],
+    track: Optional[Union[int, str]] = None,
+    max_legato_overlap: float = MAX_LEGATO_OVERLAP,
+) -> Optional[Melody]:
     """Load a single MIDI file as a :class:`~melody_features.core.representations.Melody`.
 
     Parameters
     ----------
     midi_file : str or os.PathLike
         Path to the MIDI file
+    track : int or str, optional
+        Which track to analyse; see :func:`import_midi`.
+    max_legato_overlap : float, optional
+        Overlaps to trim, in quarter notes; see :func:`import_midi`.
 
     Returns
     -------
     Melody or None
         Loaded melody, or None if import failed
     """
-    melody_data = import_midi(str(midi_file))
+    melody_data = import_midi(str(midi_file), track=track, max_legato_overlap=max_legato_overlap)
     if melody_data is None:
         return None
     try:
@@ -120,8 +204,11 @@ def list_midi_files(
     directory: Union[str, os.PathLike],
     *,
     recursive: bool = False,
+    resolve: bool = True,
 ) -> List[str]:
     """Return sorted paths to `.mid` / `.midi` files in a directory.
+
+    Extensions match in any case (`.MID`, `.Midi`, ...) (#33).
 
     Parameters
     ----------
@@ -129,11 +216,14 @@ def list_midi_files(
         Folder to scan for MIDI files
     recursive : bool, optional
         If True, search subdirectories as well (default False)
+    resolve : bool, optional
+        If True (default), return absolute paths with links resolved. If
+        False, return each path as found under `directory`.
 
     Returns
     -------
     list[str]
-        Naturally sorted absolute paths to MIDI files
+        Naturally sorted paths to MIDI files
 
     Raises
     ------
@@ -144,15 +234,15 @@ def list_midi_files(
     if not path.is_dir():
         raise FileNotFoundError(f"Directory not found: {directory}")
 
-    if recursive:
-        midi_paths = list(path.rglob("*.mid")) + list(path.rglob("*.midi"))
-    else:
-        midi_paths = list(path.glob("*.mid")) + list(path.glob("*.midi"))
+    candidates = path.rglob("*") if recursive else path.glob("*")
+    midi_paths = [
+        p for p in candidates if p.suffix.lower() in (".mid", ".midi") and p.is_file()
+    ]
 
     if not midi_paths:
         raise FileNotFoundError(f"No MIDI files found in {directory}")
 
-    return natsorted(str(p.resolve()) for p in midi_paths)
+    return natsorted(str(p.resolve() if resolve else p) for p in midi_paths)
 
 
 def import_midi_from_directory(
@@ -211,7 +301,9 @@ def extract_time_signatures_from_midi(midi_data: pretty_midi.PrettyMIDI, starts:
         Dictionary containing:
         - 'first_time_signature': tuple of (numerator, denominator) for first time sig
         - 'all_time_signatures': list of (time, numerator, denominator) for all time sigs
-        - 'metric_stability': proportion (0.0-1.0) that first time sig comprises of total
+        - 'proportion_of_time_in_first_meter': proportion (0.0-1.0) of the
+          total duration in the first time signature (called
+          'metric_stability' before 1.4.0, #14)
         - 'is_estimated': bool indicating if meter was estimated vs read from file
     """
     time_signatures = midi_data.time_signature_changes
@@ -227,7 +319,7 @@ def extract_time_signatures_from_midi(midi_data: pretty_midi.PrettyMIDI, starts:
         return {
             'first_time_signature': estimated_time_sig,
             'all_time_signatures': [(0.0, estimated_time_sig[0], estimated_time_sig[1])],
-            'metric_stability': 0.0,  # No stability when meter is estimated
+            'proportion_of_time_in_first_meter': 0.0,  # No stability when meter is estimated
             'is_estimated': True
         }
     
@@ -262,7 +354,7 @@ def extract_time_signatures_from_midi(midi_data: pretty_midi.PrettyMIDI, starts:
     return {
         'first_time_signature': first_time_sig,
         'all_time_signatures': all_time_sigs,
-        'metric_stability': metric_stability,
+        'proportion_of_time_in_first_meter': metric_stability,
         'is_estimated': False
     }
 
@@ -278,7 +370,7 @@ def extract_tempo_from_midi(midi_data: pretty_midi.PrettyMIDI) -> float:
     Returns
     -------
     float
-        Tempo in beats per minute (BPM). Returns 100.0 as fallback if no tempo found.
+        Tempo in beats per minute (BPM). Returns 120.0 as fallback if no tempo found.
     """
     logger = logging.getLogger("melody_features")
 
@@ -317,8 +409,8 @@ def extract_tempo_from_midi(midi_data: pretty_midi.PrettyMIDI) -> float:
         logger.warning(f"Could not extract tempo from MIDI, using default: {str(e)}")
 
     # Default fallback tempo
-    logger.debug("Using default tempo: 100.0 BPM")
-    return 100.0
+    logger.debug("Using default tempo: %s BPM", DEFAULT_TEMPO)
+    return DEFAULT_TEMPO
 
 
 def extract_tempo_changes_from_midi(midi_data: pretty_midi.PrettyMIDI) -> list[tuple[float, float]]:
@@ -340,16 +432,10 @@ def extract_tempo_changes_from_midi(midi_data: pretty_midi.PrettyMIDI) -> list[t
         tempo_changes = midi_data.get_tempo_changes()
         
         if len(tempo_changes[0]) > 0:
-            # Convert from ticks to seconds
-            tempo_times_ticks = tempo_changes[0]
-            tempo_values_bpm = tempo_changes[1]
-            
-            # Convert tick times to seconds
-            tempo_times_seconds = []
-            for tick_time in tempo_times_ticks:
-                seconds = midi_data.tick_to_time(tick_time)
-                tempo_times_seconds.append(seconds)
-            
+            # get_tempo_changes() already returns times in seconds.
+            tempo_times_seconds = [float(t) for t in tempo_changes[0]]
+            tempo_values_bpm = [float(b) for b in tempo_changes[1]]
+
             tempo_changes_list = list(zip(tempo_times_seconds, tempo_values_bpm))
             logger.debug(f"Extracted {len(tempo_changes_list)} tempo changes from MIDI")
             return tempo_changes_list
@@ -403,17 +489,18 @@ def extract_key_signatures_from_midi(midi_path: str) -> dict:
     try:
         mid = mido.MidiFile(midi_path)
         
-        fifths_map = {
-            'C': 0, 'G': 1, 'D': 2, 'A': 3, 'E': 4, 'B': 5, 
-            'F#': 6, 'C#': 7, 'F': -1, 'Bb': -2, 'Eb': -3, 
-            'Ab': -4, 'Db': -5, 'Gb': -6, 'Cb': -7,
-            # Enharmonic equivalents
-            'G#': -4,
-            'D#': -3,
-            'A#': -2,
-            'E#': -1,
-            'B#': 0,
-            'Fb': 4,
+        # Sharps (+) or flats (-) in the signature, by tonic, for each mode.
+        # These are the 15 major and 15 minor keys a MIDI key signature can
+        # express (#13).
+        fifths_maps = {
+            'major': {
+                'Cb': -7, 'Gb': -6, 'Db': -5, 'Ab': -4, 'Eb': -3, 'Bb': -2, 'F': -1,
+                'C': 0, 'G': 1, 'D': 2, 'A': 3, 'E': 4, 'B': 5, 'F#': 6, 'C#': 7,
+            },
+            'minor': {
+                'Ab': -7, 'Eb': -6, 'Bb': -5, 'F': -4, 'C': -3, 'G': -2, 'D': -1,
+                'A': 0, 'E': 1, 'B': 2, 'F#': 3, 'C#': 4, 'G#': 5, 'D#': 6, 'A#': 7,
+            },
         }
         
         key_signatures = []
@@ -437,11 +524,11 @@ def extract_key_signatures_from_midi(midi_path: str) -> dict:
                     mode = -1 if is_minor else 1
                     root = key_str[:-1] if is_minor else key_str
                     
-                    # Validate that the root note is in our fifths map
+                    fifths_map = fifths_maps[mode_str]
                     if root not in fifths_map:
-                        logger.warning(f"Unknown key root '{root}' in {midi_path}, skipping")
+                        logger.warning(f"Unknown {mode_str} key '{key_str}' in {midi_path}, skipping")
                         continue
-                    
+
                     fifths = fifths_map[root]
 
                     if first_key_name is None:

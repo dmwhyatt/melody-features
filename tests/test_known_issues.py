@@ -98,31 +98,26 @@ def _idyom_rows(input_, run_patch):
 # --- Input: MIDI import and the Melody representation -----------------------
 
 
-@known_issue(11)
 @pytest.mark.parametrize("name", ["tempo_change_tpb480.mid", "tempo_change_tpb96.mid"])
 def test_11_imported_tempo_changes_are_in_seconds(name):
     changes = [(float(t), float(bpm)) for t, bpm in load_midi(FIXTURES / name).tempo_changes]
     assert changes == [(0.0, 120.0), (1.0, 60.0)]
 
 
-@known_issue(13)
 @pytest.mark.parametrize("name, fifths", [("minor_key_a.mid", 0), ("minor_key_c.mid", -3)])
 def test_13_minor_key_signatures_use_minor_fifths(name, fifths):
     assert extract_key_signatures_from_midi(str(FIXTURES / name))["fifths"] == fifths
 
 
-@known_issue(14)
 def test_14_imported_meter_proportion():
     melody = load_midi(FIXTURES / "meter_3_4.mid")
     assert F.proportion_of_time_in_first_meter(melody) == 1.0
 
 
-@known_issue(15)
 def test_15_constructor_time_signature():
     assert mel([60, 62], time_signature="6/8").meter == (6, 8)
 
 
-@known_issue(30)
 def test_30_batch_loading_keeps_tempo_override():
     from melody_features.pipeline.loading import _load_melody_data
 
@@ -135,13 +130,11 @@ def test_33_explicit_uppercase_path_loads():
     assert load_midi(FIXTURES / "upper_case.MIDI") is not None
 
 
-@known_issue(33, raises=FileNotFoundError)
 def test_33_directory_discovery_is_case_insensitive(tmp_path):
     shutil.copy(FIXTURES / "upper_case.MIDI", tmp_path)
     assert [Path(p).name for p in list_midi_files(str(tmp_path))] == ["upper_case.MIDI"]
 
 
-@known_issue(36)
 def test_36_quarter_note_features_follow_the_tempo_map():
     # Sixteen notated quarter notes: eight at 120 BPM, eight at 60 BPM.
     melody = load_midi(FIXTURES / "tempo_change.mid")
@@ -150,13 +143,19 @@ def test_36_quarter_note_features_follow_the_tempo_map():
     assert call("npvi", melody) == pytest.approx(0.0)
 
 
-@known_issue(37)
-@pytest.mark.parametrize("name", ["multitrack_bass_first.mid", "multitrack_drums_first.mid"])
-def test_37_melody_track_is_chosen(name):
-    assert load_midi(FIXTURES / name).pitches == SCALE
+def test_37_drum_track_is_skipped():
+    assert load_midi(FIXTURES / "multitrack_drums_first.mid").pitches == SCALE
 
 
-@known_issue(37)
+def test_37_first_pitched_track_is_used_with_a_warning(caplog):
+    # D3: the first pitched, non-drum track; a warning names it and track=
+    # chooses another.
+    with caplog.at_level(logging.WARNING, logger="melody_features"):
+        melody = load_midi(FIXTURES / "multitrack_bass_first.mid")
+    assert melody.pitches == [36] * 4
+    assert "2 pitched tracks" in caplog.text
+
+
 def test_37_small_legato_overlaps_are_accepted():
     from melody_features.utils.validation import _check_is_monophonic
 
@@ -169,7 +168,6 @@ def test_37_real_polyphony_is_still_rejected():
     assert not _check_is_monophonic(load_midi(FIXTURES / "polyphonic.mid"))
 
 
-@known_issue(37, raises=DID_NOT_RAISE)
 @pytest.mark.parametrize(
     "pitches, starts, ends, tempo",
     [
@@ -183,7 +181,6 @@ def test_37_invalid_melodies_are_rejected(pitches, starts, ends, tempo):
         Melody.from_notes(pitches, starts, ends, tempo=tempo)
 
 
-@known_issue(38)
 def test_38_one_default_tempo():
     # 100 BPM in Melody, 120 BPM in _get_durations and time_to_ticks.
     assert Melody.from_notes([60, 62], [0, 0.5], [0.5, 1.0]).tempo == 120
@@ -192,7 +189,6 @@ def test_38_one_default_tempo():
 # --- Pipeline: row identity and batch handling ------------------------------
 
 
-@known_issue(12)
 def test_12_idyom_scores_follow_caller_order(tmp_path):
     a, b = tmp_path / "a.mid", tmp_path / "b.mid"
     write_midi(a, [60])
@@ -209,7 +205,6 @@ def test_12_idyom_scores_follow_caller_order(tmp_path):
     assert sorted(rows) == [("a.mid", 60), ("b.mid", 72)]
 
 
-@known_issue(12)
 def test_12_skipped_file_does_not_shift_idyom_scores(tmp_path):
     # A polyphonic file in the middle of a directory is skipped by the
     # feature pipeline but still sent to IDyOM.
@@ -229,7 +224,6 @@ def test_12_skipped_file_does_not_shift_idyom_scores(tmp_path):
     assert rows == [("a.mid", 60), ("c.mid", 72)]
 
 
-@known_issue(16)
 def test_16_key_signature_rewrite_keeps_note_timing(tmp_path):
     from melody_features.idyom.runners import create_temp_midi_with_key_signature
 
@@ -244,37 +238,33 @@ def test_16_key_signature_rewrite_keeps_note_timing(tmp_path):
     assert load_midi(dest / "a.mid").starts == before
 
 
-@known_issue(17)
 def test_17_parallel_fallback_does_not_duplicate_rows():
-    from melody_features.pipeline.processing import _process_melodies_parallel
-    from melody_features.pipeline.timing import _init_timing_stats
+    from melody_features.pipeline.processing import _process_melodies
 
-    data = [{"ID": "a", "melody_num": 1}, {"ID": "b", "melody_num": 2}]
     a = ("a", {"pitch_features": {"x": 1}}, {"total": 0.1})
     b = ("b", {"pitch_features": {"x": 2}}, {"total": 0.1})
+    calls = []
 
-    def partial_failure(*args, **kwargs):
-        yield a
+    def process(args):
+        calls.append(args)
+        return {"a": a, "b": b}[args]
+
+    def partial_failure(func, items, **kwargs):
+        yield func(items[0])
         raise RuntimeError("worker failed after first result")
 
-    # One melody raising in a worker is enough to trigger this in real use
-    # (one_note.mid does, via #21), but how many rows are duplicated then
-    # depends on timing, so the failure is injected here.
-    with patch("multiprocessing.Pool") as pool, patch("multiprocessing.set_start_method"), patch(
-        "melody_features.pipeline.processing.process_melody", side_effect=[a, b]
+    # One melody raising in a worker was enough to trigger this in real use
+    # (one_note.mid did, via #21), but how many rows were duplicated then
+    # depended on timing, so the pool failure is injected here.
+    with patch("melody_features.pipeline.processing._make_pool") as pool, patch(
+        "melody_features.pipeline.processing.process_melody", side_effect=process
     ):
         pool.return_value.__enter__.return_value.imap_unordered.side_effect = partial_failure
-        rows = _process_melodies_parallel(
-            [1, 2],
-            ["melody_num", "melody_id", "pitch_features.x"],
-            data,
-            {},
-            _init_timing_stats(),
-        )
-    assert [row[1] for row in rows] == ["a", "b"]
+        results, errors = _process_melodies([(1, "a"), (2, "b")], n_jobs=2)
+    assert results == {1: a, 2: b} and errors == {}
+    assert calls == ["a", "b"]  # the finished melody is not processed again
 
 
-@known_issue(18)
 def test_18_collectors_pass_options_through():
     melody = mel([60, 62, 64])
     assert isinstance(F.get_mtype_features(melody, phrase_gap=1.5, max_ngram_order=5), dict)
@@ -282,7 +272,6 @@ def test_18_collectors_pass_options_through():
     assert "get_mtype_features" in collected
 
 
-@known_issue(21, raises=ZeroDivisionError)
 def test_21_one_note_melody_does_not_abort_batch():
     from melody_features.pipeline.config import _setup_default_config
 
@@ -294,7 +283,6 @@ def test_21_one_note_melody_does_not_abort_batch():
     assert set(result["melody_id"]) == {"one", "three"}
 
 
-@known_issue(39, raises=IndexError)
 def test_39_empty_first_melody_does_not_abort_batch():
     empty = Melody.from_notes([], [], [], melody_id="e")
     ok = Melody.from_notes([60, 62, 64], [0, 0.5, 1], [0.5, 1, 1.5], melody_id="ok")
@@ -302,18 +290,16 @@ def test_39_empty_first_melody_does_not_abort_batch():
     assert "ok" in set(result["melody_id"])
 
 
-@known_issue(22)
 def test_22_duplicate_ids_keep_distinct_rows():
-    from melody_features.pipeline.loading import _load_melody_data
-    from melody_features.pipeline.processing import _melody_id_to_num_map
+    melodies = [
+        Melody.from_notes([pitch, pitch + 2, pitch + 4], [0, 0.5, 1], [0.5, 1, 1.5], melody_id="same")
+        for pitch in (60, 72)
+    ]
+    result = F.get_all_features(melodies, skip_idyom=True, log_level=logging.CRITICAL, n_jobs=1)
+    assert result["melody_num"].tolist() == [1, 2]
+    assert result["absolute_pitch.mean_pitch"].tolist() == [62, 74]
 
-    melodies = [Melody.from_notes([pitch], [0], [1], melody_id="same") for pitch in (60, 72)]
-    data = _load_melody_data(melodies)
-    lookup = _melody_id_to_num_map(data)
-    assert [lookup[item["ID"]] for item in data] == [1, 2]
 
-
-@known_issue(29, raises=KeyError)
 def test_29_custom_metadata_without_family():
     import pandas as pd
 
@@ -331,23 +317,14 @@ def test_29_custom_metadata_without_family():
 # --- Corpus statistics -------------------------------------------------------
 
 
-@known_issue(19)
 def test_19_corpus_cache_is_keyed_by_corpus(tmp_path):
+    from melody_features.corpus import corpus_stats_from_counts
     from melody_features.feature_definitions.corpus import _setup_corpus_statistics
 
     def generate(directory, output, **kwargs):
-        Path(output).write_text(
-            json.dumps(
-                {
-                    "origin": str(directory),
-                    "document_frequencies": {"('a',)": {"count": 1}},
-                    "corpus_size": 1,
-                    "tokenizer_version": 2,
-                    "phrase_gap": 1.5,
-                    "n_range": [1, 5],
-                }
-            )
-        )
+        stats = corpus_stats_from_counts([{("a",): 1}], n_range=(1, 5), phrase_gap=1.5)
+        stats["origin"] = str(directory)
+        Path(output).write_text(json.dumps(stats))
 
     first, second = tmp_path / "one/corpus", tmp_path / "two/corpus"
     first.mkdir(parents=True)
@@ -363,25 +340,18 @@ def test_19_corpus_cache_is_keyed_by_corpus(tmp_path):
     assert Path(result["origin"]).parent.name == "two"
 
 
-@known_issue(23)
 def test_23_global_weights_are_a_corpus_property():
+    from melody_features.corpus import corpus_stats_from_counts
     from melody_features.feature_definitions.corpus import InverseEntropyWeighting
 
     # Two documents, each containing 'a' and 'b' once: every global weight is 0.
-    corpus = {
-        "tokenizer_version": 2,
-        "phrase_gap": 1.5,
-        "n_range": [1, 5],
-        "corpus_size": 2,
-        "document_frequencies": {"('a',)": {"count": 2}, "('b',)": {"count": 2}},
-    }
+    corpus = corpus_stats_from_counts([{("a",): 1, ("b",): 1}] * 2, n_range=(1, 5))
     weights = [
         float(InverseEntropyWeighting({("a",): tf}, corpus).global_weights[0]) for tf in (1, 4)
     ]
     assert weights == [0.0, 0.0]
 
 
-@known_issue(24)
 def test_24_simpsons_d_is_a_probability():
     from melody_features.ngram_counter import NGramCounter
 
@@ -393,18 +363,15 @@ def test_24_simpsons_d_is_a_probability():
 # --- Feature definitions -----------------------------------------------------
 
 
-@known_issue(20)
 def test_20_ivdirdist1_keeps_descending_biases():
     assert F.ivdirdist1([64, 62, 60], [0, 0.5, 1], [0.5, 1, 1.5]) == {2: -1.0}
 
 
-@known_issue(25)
 def test_25_histogram_keeps_every_observation():
     histogram = F.ioi_histogram([0, 0.5, 1.0001, 1.5003])
     assert sum(histogram.values()) == 3
 
 
-@known_issue(26)
 def test_26_compound_leaps_are_not_conjunct():
     melody = Melody.from_notes([60, 74, 88], [0, 0.5, 1], [0.5, 1, 1.5])
     melody.midi_data["key_signature_info"] = {
@@ -412,12 +379,11 @@ def test_26_compound_leaps_are_not_conjunct():
         "first_key_signature": ("C", "major"),
     }
     # Both steps are 14-semitone leaps, so there is no multi-note passage.
-    # Whether a lone note counts as 0 or 1 is decided in the fix.
-    assert F.longest_conjunct_scalar_passage(melody) <= 1
-    assert F.longest_monotonic_conjunct_scalar_passage(melody) <= 1
+    # A lone note is not a passage: both functions report 0 (D14).
+    assert F.longest_conjunct_scalar_passage(melody) == 0
+    assert F.longest_monotonic_conjunct_scalar_passage(melody) == 0
 
 
-@known_issue(27)
 def test_27_mean_tempo_stays_within_the_tempi_present():
     melody = Melody.from_notes(
         [60, 62], [0, 0.5], [0.5, 1], tempo=120, tempo_changes=[(0, 120), (10, 60)]
@@ -425,26 +391,22 @@ def test_27_mean_tempo_stays_within_the_tempi_present():
     assert 60 <= F.mean_tempo(melody) <= 120
 
 
-@known_issue(28)
 def test_28_syncopation_weights_decrease_from_strong_to_weak():
     melody = Melody.from_notes([60, 62], [0, 0.25], [0.125, 0.375], tempo=120)
     assert F.metric_hierarchy(melody) == [5, 3]
     assert F.syncopation(melody) == 0.0
 
 
-@known_issue(38)
 def test_38_no_phantom_rest_at_the_end():
     melody = mel(SCALE)
     assert call("complete_rests_fraction", melody) == 0
     assert call("longest_complete_rest", melody) == 0
 
 
-@known_issue(38)
 def test_38_syncopicity_of_on_beat_notes_is_zero():
     assert call("syncopicity", mel(SCALE)) == 0
 
 
-@known_issue(38)
 def test_38_narmour_features_summarise_the_whole_melody():
     # The two melodies differ only in their first three notes.
     a = call("narmour_proximity", mel(TWINKLE))
@@ -452,16 +414,44 @@ def test_38_narmour_features_summarise_the_whole_melody():
     assert a != b
 
 
-@known_issue(38)
 def test_38_mobility_with_repeated_opening_pitch():
     assert len(call("mobility", mel([60, 60, 62, 64]))) > 0
 
 
-@known_issue(44, raises=IndexError)
-def test_44_fantastic_interpolation_contour_handles_three_notes():
+@pytest.mark.parametrize(
+    "pitches", [[60, 62, 62], [60, 62, 60], [60, 62, 62, 60], [62, 60, 64, 62]]
+)
+def test_44_fantastic_interpolation_contour_handles_three_and_four_notes(pitches):
     from melody_features.contour.interpolation_contour import InterpolationContour
 
-    InterpolationContour([60, 62, 62], [0, 0.5, 1], method="fantastic")
+    times = [i * 0.5 for i in range(len(pitches))]
+    contour = InterpolationContour(pitches, times, method="fantastic")
+    assert len(contour.contour) > 0
+
+
+def test_44_interpolation_direction_does_not_depend_on_rounding():
+    from melody_features.contour.interpolation_contour import InterpolationContour
+
+    # Twinkle is arch-shaped and ends where it starts: its exact direction is
+    # 0 at any note length. Summing samples rounded to 0.1 s gave 0 at 0.5 s
+    # per note and 1 at 0.25 s per note.
+    for dur in (0.5, 0.25, 0.3):
+        times = [i * dur for i in range(len(TWINKLE))]
+        for method in ("fantastic", "amads"):
+            assert InterpolationContour(TWINKLE, times, method=method).global_direction == 0
+
+
+def test_44_step_contour_rest_extends_previous_note():
+    # C (1 s), rest (3 s), G (1 s) is not the same as C (1 s), G (1 s) (D16).
+    with_rest = F.get_step_contour_features([60, 67], [0, 4], [1, 5])
+    without_rest = F.get_step_contour_features([60, 67, 67], [0, 1, 2], [1, 2, 3])
+    legato = F.get_step_contour_features([60, 67], [0, 1], [1, 2])
+    assert with_rest != legato
+    # Four seconds of C then one of G: the same as C, C, C, C, G.
+    assert with_rest == F.get_step_contour_features(
+        [60, 60, 60, 60, 67], [0, 1, 2, 3, 4], [1, 2, 3, 4, 5]
+    )
+    assert without_rest != with_rest
 
 
 # --- R boundary (melsim); needs R and the melsim package --------------------

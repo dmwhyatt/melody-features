@@ -1,9 +1,10 @@
 """Contour feature definitions."""
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..feature_decorators import contour, fantastic, midi_toolbox, pitch
-from ..feature_utils import _get_durations
+from ..algorithms.pitch_spelling import _seconds_to_beats
+from ..melody_tokenizer import fantastic_note_durations
 from ..contour import (
     HuronContour,
     InterpolationContour,
@@ -32,15 +33,20 @@ def get_step_contour_features(
     starts: list[float],
     ends: list[float],
     tempo: float = 120.0,
-    method: str = "amads",
+    method: str = "fantastic",
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    parity: bool = False,
 ) -> Tuple[float, float, float]:
     """Calculate summary features from a duration-weighted step contour.
 
     A step contour represents a melody as a fixed-length sequence of pitch samples:
     each note's MIDI pitch is repeated in proportion to its duration relative to the
-    whole melody. The implementation follows the FANTASTIC convention of resampling
-    the melody to 64 steps by default. The returned features summarize the resulting
-    pitch sequence as global variation, global direction, and local variation.
+    whole melody, resampled to 64 steps as in FANTASTIC. A rest extends the note
+    before it (D16): each note lasts until the next onset, and the last note keeps
+    its own length. Durations are in quarter notes under the tempo map. The
+    returned features summarize the resulting pitch sequence as global variation,
+    global direction, and local variation.
 
     Parameters
     ----------
@@ -51,11 +57,15 @@ def get_step_contour_features(
     ends : list[float]
         Note offset times in seconds.
     tempo : float, optional
-        Tempo in beats per minute, used to convert note durations to quarter-note
-        units.
+        Tempo in beats per minute, used when no tempo map is given.
     method : str, optional
-        Contour statistic method, either `"amads"` or `"fantastic"`. Defaults
-        to `"amads"`.
+        Contour statistic method, either `"fantastic"` (default; sample
+        standard deviation, as in FANTASTIC) or `"amads"`.
+    tempo_changes : list of (time, bpm), optional
+        Tempo map used to convert seconds to quarter notes.
+    parity : bool, optional
+        Reproduce the FANTASTIC R code: sounding durations (rests are dropped,
+        as in its `dur16` input column) and an approximately 64-long vector.
 
     Returns
     -------
@@ -68,18 +78,24 @@ def get_step_contour_features(
     if not pitches or not starts or not ends or len(pitches) < 2:
         return 0.0, 0.0, 0.0
 
-    durations = _get_durations(starts, ends, tempo)
-    if not durations:
+    tempo_map = tempo_changes or [(0.0, tempo)]
+    beat_starts = _seconds_to_beats(list(starts), tempo_map)
+    beat_ends = _seconds_to_beats(list(ends), tempo_map)
+    durations = fantastic_note_durations(beat_starts, beat_ends, parity=parity)
+    if sum(durations) <= 0:
         return 0.0, 0.0, 0.0
 
-    sc = StepContour(pitches, durations, method=method)
+    sc = StepContour(pitches, durations, method=method, parity=parity)
     return sc.global_variation, sc.global_direction, sc.local_variation
 
 @fantastic
 @contour
 @pitch
 def get_interpolation_contour_features(
-    pitches: list[int], starts: list[float]
+    pitches: list[int],
+    starts: list[float],
+    method: str = "fantastic",
+    parity: bool = False,
 ) -> Tuple[int, float, float, float, str]:
     """Calculate features from an interpolation contour.
 
@@ -95,6 +111,12 @@ def get_interpolation_contour_features(
         MIDI pitch values for the melody notes.
     starts : list[float]
         Note onset times in seconds.
+    method : str, optional
+        Turning-point rule: `"fantastic"` (default; FANTASTIC's contour
+        extrema) or `"amads"` (reversals after removing repeated notes).
+    parity : bool, optional
+        Reproduce the FANTASTIC R code's turning points and rounded gradient
+        samples (see :class:`InterpolationContour`).
 
     Returns
     -------
@@ -103,7 +125,7 @@ def get_interpolation_contour_features(
         class_label)`. The class label encodes four sampled gradient categories from
         strong downward to strong upward.
     """
-    ic = InterpolationContour(pitches, starts)
+    ic = InterpolationContour(pitches, starts, method=method, parity=parity)
     return (
         ic.global_direction,
         ic.mean_gradient,
@@ -174,8 +196,9 @@ def get_polynomial_contour_features(
 def get_huron_contour_features(melody: Melody) -> str:
     """Classify a melody using Huron's three-point contour scheme.
 
-    The Huron contour reduces a melody to three pitch points: the first pitch, a
-    rounded duration-weighted mean pitch, and the last pitch. Their relative ordering
+    The Huron contour reduces a melody to three pitch points: the first pitch, the
+    rounded mean of the pitches between the first and last notes, and the last
+    pitch (Huron, 1996; FANTASTIC). Their relative ordering
     is mapped to a categorical contour label such as `"ascending"`,
     `"descending"`, `"convex"`, `"concave"`, or `"horizontal"`.
 
@@ -209,7 +232,13 @@ def get_contour_features(melody: Melody) -> Dict:
     contour_features = {}
 
     # Calculate step contour features
-    step_contour = get_step_contour_features(melody.pitches, melody.starts, melody.ends, melody.tempo)
+    step_contour = get_step_contour_features(
+        melody.pitches,
+        melody.starts,
+        melody.ends,
+        melody.tempo,
+        tempo_changes=getattr(melody, "tempo_changes", None),
+    )
     contour_features["step_contour_global_variation"] = step_contour[0]
     contour_features["step_contour_global_direction"] = step_contour[1]
     contour_features["step_contour_local_variation"] = step_contour[2]

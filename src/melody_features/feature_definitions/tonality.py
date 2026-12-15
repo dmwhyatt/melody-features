@@ -39,9 +39,28 @@ __all__ = [
 ]
 
 
+def _durations(starts: Optional[list[float]], ends: Optional[list[float]]):
+    """Note durations used to weight key-finding, or None without timing."""
+    if starts is None or ends is None or len(starts) != len(ends):
+        return None
+    return [end - start for start, end in zip(starts, ends)]
+
+
+def _tonality_vector(pitches, starts=None, ends=None) -> list[tuple[str, float]]:
+    """Key correlations, duration-weighted when timing is given (#38)."""
+    return compute_tonality_vector(
+        [pitch % 12 for pitch in pitches], _durations(starts, ends)
+    )
+
+
+def _melody_tonality_vector(melody: Melody) -> list[tuple[str, float]]:
+    return _tonality_vector(melody.pitches, melody.starts, melody.ends)
+
+
 def infer_key_from_pitches(
     pitches: list[int],
-    algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
+    algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    durations: Optional[list[float]] = None,
 ) -> tuple[Optional[str], Optional[str]]:
     """
     Infer the key of a melody using the specified algorithm.
@@ -52,6 +71,9 @@ def infer_key_from_pitches(
         List of MIDI pitch values
     algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use. Default is "krumhansl_schmuckler".
+    durations : list[float], optional
+        Note durations. Krumhansl-Schmuckler weights each pitch class by its
+        total duration; without durations every note counts once.
 
     Returns
     -------
@@ -73,11 +95,10 @@ def infer_key_from_pitches(
             f"Currently only 'krumhansl_schmuckler' is supported."
         )
 
-    pitch_classes = [p % 12 for p in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
-
-    if not correlations:
+    if not pitches:
         return None, None
+    pitch_classes = [p % 12 for p in pitches]
+    correlations = compute_tonality_vector(pitch_classes, durations)
 
     key_string = correlations[0][0]  # e.g., "C major"
     parts = key_string.split()
@@ -107,13 +128,17 @@ def _canonical_key_string(key_name: Optional[str], mode: Optional[str]) -> Optio
 
 def _resolve_key_for_melody(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> Optional[str]:
     """Resolve a melody key using the requested key-estimation policy."""
+    if key_estimation not in ("always_read_from_file", "infer_if_necessary", "always_infer"):
+        raise ValueError(f"Invalid key_estimation value: {key_estimation}")
     inferred_key = None
     inferred_key_name, inferred_mode = infer_key_from_pitches(
-        melody.pitches, algorithm=key_finding_algorithm
+        melody.pitches,
+        algorithm=key_finding_algorithm,
+        durations=_durations(melody.starts, melody.ends),
     )
     inferred_key = _canonical_key_string(inferred_key_name, inferred_mode)
 
@@ -135,14 +160,22 @@ def _resolve_key_for_melody(
             raise ValueError(f"No key signature found in MIDI file: {melody.id}")
         return key_from_melody
 
-    # key_estimation == "infer_if_necessary"
+    # key_estimation == "infer_if_necessary": the file's key, else the inferred one.
     return key_from_melody if key_from_melody is not None else inferred_key
 
 def _tonality_correlations_for_key(correlations: list[tuple[str, float]], key_string: str) -> list[tuple[str, float]]:
     """Return correlations reordered so the requested key is first."""
-    normalized_target = key_string.lower()
+    from ..algorithms.common import _key_root_to_pitch_class
+
+    def identity(name: str):
+        root, mode_name = name.split()[:2]
+        return _key_root_to_pitch_class(root), mode_name.lower()
+
+    target = identity(key_string)
     for index, (candidate_key, _) in enumerate(correlations):
-        if candidate_key.lower() == normalized_target:
+        # Compare pitch class and mode, so "Bb major" from a file matches the
+        # key finder's spelling of the same key.
+        if identity(candidate_key) == target:
             if index == 0:
                 return correlations
             return [correlations[index], *correlations[:index], *correlations[index + 1 :]]
@@ -154,7 +187,7 @@ def _tonality_correlations_for_key(correlations: list[tuple[str, float]], key_st
 @pitch
 def key(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> str:
     """
@@ -166,7 +199,7 @@ def key(
     melody : Melody
         A melody-features Melody object
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
         Can be "always_read_from_file", "infer_if_necessary", or "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
@@ -196,7 +229,11 @@ keyname = key
 @fantastic
 @tonality
 @pitch
-def tonalness(pitches: list[int]) -> float:
+def tonalness(
+    pitches: list[int],
+    starts: Optional[list[float]] = None,
+    ends: Optional[list[float]] = None,
+) -> float:
     """The magnitude of the highest correlation with a precomputed key profile.
     This key profile is established and elaborated on in Krumhansl (1990).
 
@@ -204,6 +241,9 @@ def tonalness(pitches: list[int]) -> float:
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    starts, ends : list[float], optional
+        Note onsets and offsets. When given, pitch classes are weighted by
+        duration, as in Krumhansl (1990); otherwise each note counts once.
 
     Returns
     -------
@@ -214,16 +254,17 @@ def tonalness(pitches: list[int]) -> float:
     --------
     Krumhansl (1990)
     """
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlation = compute_tonality_vector(pitch_classes)
-    if not correlation:
-        return 0.0
+    correlation = _tonality_vector(pitches, starts, ends)
     return abs(correlation[0][1])
 
 @fantastic
 @tonality
 @pitch
-def tonal_clarity(pitches: list[int]) -> float:
+def tonal_clarity(
+    pitches: list[int],
+    starts: Optional[list[float]] = None,
+    ends: Optional[list[float]] = None,
+) -> float:
     """The ratio between the top two key correlation values.
 
 
@@ -242,11 +283,7 @@ def tonal_clarity(pitches: list[int]) -> float:
         Ratio between highest and second highest key correlation values.
         Returns `0.0` when top/second correlations are unavailable or near-zero.
     """
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
-
-    if len(correlations) < 2:
-        return 0.0
+    correlations = _tonality_vector(pitches, starts, ends)
 
     # Get top 2 correlation values
     top_corr = abs(correlations[0][1])
@@ -261,42 +298,47 @@ def tonal_clarity(pitches: list[int]) -> float:
 @fantastic
 @tonality
 @pitch
-def tonal_spike(pitches: list[int]) -> float:
-    """The ratio between the highest key correlation and the sum of all other correlations.
+def tonal_spike(
+    pitches: list[int],
+    starts: Optional[list[float]] = None,
+    ends: Optional[list[float]] = None,
+) -> float:
+    """The highest key correlation divided by the sum of all positive key correlations.
+
+    As in FANTASTIC, the sum includes the highest correlation itself, so the
+    value lies in (0, 1]: 1 when only one key correlates positively, and
+    smaller when the positive correlation is spread over many keys (#44).
 
     Parameters
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    starts, ends : list[float], optional
+        Note onsets and offsets. When given, pitch classes are weighted by
+        duration; otherwise each note counts once.
 
     Returns
     -------
     float
-        Ratio between highest correlation value and sum of all others.
-        Returns `0.0` when top/other correlations are unavailable or near-zero.
+        Highest correlation divided by the sum of the positive correlations.
+        Returns `0.0` when no key correlates positively.
     """
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = _tonality_vector(pitches, starts, ends)
 
-    if len(correlations) < 2:
+    top_corr = max(corr for _, corr in correlations)
+    positive_sum = sum(corr for _, corr in correlations if corr > 0)
+
+    if top_corr <= 0 or positive_sum <= 0:
         return 0.0
 
-    # Get highest correlation and sum of rest
-    top_corr = abs(correlations[0][1])
-    other_sum = sum(abs(corr[1]) for corr in correlations[1:])
-
-    # Avoid division by zero
-    if top_corr <= 0 or other_sum <= 0:
-        return 0.0
-
-    return top_corr / other_sum
+    return top_corr / positive_sum
 
 @idyom
 @tonality
 @pitch
 def referent(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> int:
     """
@@ -336,7 +378,7 @@ def tonal_tension(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> dict:
     """Computes tension ribbons using the tonal tension algorithm.
@@ -365,7 +407,7 @@ def tonal_tension(
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : Literal["always_read_from_file", "infer_if_necessary", "always_infer"], optional
         Key estimation strategy: "always_read_from_file", "infer_if_necessary", or "always_infer".
-        Default is "infer_if_necessary".
+        Default is "always_infer".
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -405,7 +447,7 @@ def mean_cloud_diameter(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Mean cloud diameter from the tonal tension model. Cloud Diameter provides a
@@ -432,7 +474,7 @@ def mean_cloud_diameter(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -467,7 +509,7 @@ def std_cloud_diameter(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Standard deviation of cloud diameter from the tonal tension model. Cloud Diameter provides a
@@ -494,7 +536,7 @@ def std_cloud_diameter(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -529,7 +571,7 @@ def mean_cloud_momentum(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Mean cloud momentum from the tonal tension model.
@@ -557,7 +599,7 @@ def mean_cloud_momentum(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -592,7 +634,7 @@ def std_cloud_momentum(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Standard deviation of cloud momentum from the tonal tension model. Cloud Momentum provides a
@@ -619,7 +661,7 @@ def std_cloud_momentum(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -654,7 +696,7 @@ def mean_tensile_strain(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Mean tensile strain from the tonal tension model. Tensile strain provides a
@@ -681,7 +723,7 @@ def mean_tensile_strain(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -716,7 +758,7 @@ def std_tensile_strain(
     alpha: float = ALPHA,
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> float:
     """Standard deviation of tensile strain from the tonal tension model. Tensile strain provides a
@@ -743,7 +785,7 @@ def std_tensile_strain(
     tonality_vector : list, optional
         Pre-computed tonality vector (list of (key_name, correlation) tuples). Default is None.
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -769,7 +811,11 @@ def std_tensile_strain(
 @novel
 @tonality
 @pitch
-def tonalness_histogram(pitches: list[int]) -> dict:
+def tonalness_histogram(
+    pitches: list[int],
+    starts: Optional[list[float]] = None,
+    ends: Optional[list[float]] = None,
+) -> dict:
     """Equal-width histogram of all 24 Krumhansl-Schmuckler key correlations.
 
     Parameters
@@ -786,8 +832,7 @@ def tonalness_histogram(pitches: list[int]) -> dict:
     --------
     Krumhansl (1990)
     """
-    pitch_classes = [p % 12 for p in pitches]
-    correlation_values = [value for _, value in compute_tonality_vector(pitch_classes)]
+    correlation_values = [value for _, value in _tonality_vector(pitches, starts, ends)]
     return histogram_bins(correlation_values, 24)
 
 @idyom
@@ -795,7 +840,7 @@ def tonalness_histogram(pitches: list[int]) -> dict:
 @tonality
 def inscale(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> list[int]:
     """For each pitch in the melody, returns 1 if the pitch is in the estimated key's scale,
@@ -844,7 +889,7 @@ def inscale(
 @pitch
 def proportion_inscale(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> float:
     """The proportion of notes in the melody that are in the scale of the
@@ -874,7 +919,7 @@ def proportion_inscale(
 @pitch
 def longest_monotonic_conjunct_scalar_passage(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> int:
     """The longest sequence of consecutive notes that fit within the estimated key's scale
@@ -892,8 +937,7 @@ def longest_monotonic_conjunct_scalar_passage(
     """
     from ..algorithms import longest_monotonic_conjunct_scalar_passage as _longest_monotonic_conjunct_scalar_passage
     pitches = melody.pitches
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = _melody_tonality_vector(melody)
     resolved_key = _resolve_key_for_melody(
         melody,
         key_estimation=key_estimation,
@@ -908,7 +952,7 @@ def longest_monotonic_conjunct_scalar_passage(
 @pitch
 def longest_conjunct_scalar_passage(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> int:
     """The longest sequence of consecutive notes that fit within the estimated key's scale.
@@ -927,8 +971,7 @@ def longest_conjunct_scalar_passage(
     """
     from ..algorithms import longest_conjunct_scalar_passage as _longest_conjunct_scalar_passage
     pitches = melody.pitches
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = _melody_tonality_vector(melody)
     resolved_key = _resolve_key_for_melody(
         melody,
         key_estimation=key_estimation,
@@ -943,7 +986,7 @@ def longest_conjunct_scalar_passage(
 @pitch
 def proportion_conjunct_scalar(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> float:
     """Longest conjunct scalar passage length divided by total note count.
@@ -960,8 +1003,7 @@ def proportion_conjunct_scalar(
     """
     from ..algorithms import proportion_conjunct_scalar as _proportion_conjunct_scalar
     pitches = melody.pitches
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = _melody_tonality_vector(melody)
     resolved_key = _resolve_key_for_melody(
         melody,
         key_estimation=key_estimation,
@@ -976,7 +1018,7 @@ def proportion_conjunct_scalar(
 @pitch
 def proportion_scalar(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> float:
     """Longest monotonic conjunct scalar passage length divided by total notes.
@@ -993,8 +1035,7 @@ def proportion_scalar(
     """
     from ..algorithms import proportion_scalar as _proportion_scalar
     pitches = melody.pitches
-    pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = _melody_tonality_vector(melody)
     resolved_key = _resolve_key_for_melody(
         melody,
         key_estimation=key_estimation,
@@ -1009,7 +1050,7 @@ def proportion_scalar(
 @pitch
 def mode(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> str:
     """Calculate the mode (major/minor) of a melody, either read from the MIDI file or
@@ -1020,7 +1061,7 @@ def mode(
     melody : Melody
         The melody to analyze
     key_estimation : str, optional
-        Key estimation strategy, default "infer_if_necessary"
+        Key estimation strategy, default "always_infer"
         Can be "always_read_from_file", "infer_if_necessary", or "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring mode. Default is "krumhansl_schmuckler".
@@ -1041,7 +1082,7 @@ def mode(
 
 def get_tonality_features(
     melody: Melody,
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary",
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> Dict:
     """Compute all tonality-based features for a melody.
@@ -1051,7 +1092,7 @@ def get_tonality_features(
     melody : Melody
         The melody to analyze
     key_estimation : Literal["always_read_from_file", "infer_if_necessary", "always_infer"], optional
-        Key estimation strategy. Default is "infer_if_necessary".
+        Key estimation strategy. Default is "always_infer".
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
 
@@ -1062,21 +1103,25 @@ def get_tonality_features(
 
     """
     tonality_features = {}
+    pitches = melody.pitches
 
-    pcs = [pitch % 12 for pitch in melody.pitches]
-    correlations = compute_tonality_vector(pcs)
+    # One duration-weighted key-finding pass serves every feature here; the
+    # correlations are cached, so the standalone features reuse it too (#41).
+    correlations = _melody_tonality_vector(melody)
 
     # Keep batch and standalone behavior consistent.
-    tonality_features["tonalness"] = tonalness(melody.pitches)
-    tonality_features["tonal_clarity"] = tonal_clarity(melody.pitches)
-    tonality_features["tonal_spike"] = tonal_spike(melody.pitches)
-    tonality_features["tonalness_histogram"] = tonalness_histogram(melody.pitches)
+    tonality_features["tonalness"] = tonalness(pitches, melody.starts, melody.ends)
+    tonality_features["tonal_clarity"] = tonal_clarity(pitches, melody.starts, melody.ends)
+    tonality_features["tonal_spike"] = tonal_spike(pitches, melody.starts, melody.ends)
+    tonality_features["tonalness_histogram"] = tonalness_histogram(
+        pitches, melody.starts, melody.ends
+    )
 
     key_for_features = _resolve_key_for_melody(
         melody,
         key_estimation=key_estimation,
         key_finding_algorithm=key_finding_algorithm,
-    )
+    ) if pitches else None
 
     if key_for_features:
         tonality_features["referent"] = referent(
@@ -1097,31 +1142,30 @@ def get_tonality_features(
         tonality_features["key"] = "unknown"
         tonality_features["mode"] = "unknown"
 
-
     # Scalar passage features
     from ..algorithms import longest_monotonic_conjunct_scalar_passage as _longest_monotonic_conjunct_scalar_passage
     from ..algorithms import longest_conjunct_scalar_passage as _longest_conjunct_scalar_passage
+    from ..algorithms import proportion_conjunct_scalar as _proportion_conjunct_scalar
+    from ..algorithms import proportion_scalar as _proportion_scalar
     scalar_correlations = correlations
     if key_for_features:
         scalar_correlations = _tonality_correlations_for_key(correlations, key_for_features)
 
     tonality_features["longest_monotonic_conjunct_scalar_passage"] = (
-        _longest_monotonic_conjunct_scalar_passage(melody.pitches, scalar_correlations)
+        _longest_monotonic_conjunct_scalar_passage(pitches, scalar_correlations)
     )
     tonality_features["longest_conjunct_scalar_passage"] = (
-        _longest_conjunct_scalar_passage(melody.pitches, scalar_correlations)
+        _longest_conjunct_scalar_passage(pitches, scalar_correlations)
     )
-    from ..algorithms import proportion_conjunct_scalar as _proportion_conjunct_scalar
-    from ..algorithms import proportion_scalar as _proportion_scalar
     tonality_features["proportion_conjunct_scalar"] = _proportion_conjunct_scalar(
-        melody.pitches, scalar_correlations
+        pitches, scalar_correlations
     )
-    tonality_features["proportion_scalar"] = _proportion_scalar(melody.pitches, scalar_correlations)
+    tonality_features["proportion_scalar"] = _proportion_scalar(pitches, scalar_correlations)
     tonality_features["proportion_inscale"] = proportion_inscale(
         melody,
         key_estimation=key_estimation,
         key_finding_algorithm=key_finding_algorithm,
-    )
+    ) if pitches else -1.0
 
     tension_dict = estimate_tonaltension(
         melody,
@@ -1129,30 +1173,12 @@ def get_tonality_features(
         key_finding_algorithm=key_finding_algorithm
     )
 
-    # Extract individual statistics
-    cloud_diameter = tension_dict.get("cloud_diameter", [])
-    if cloud_diameter:
-        tonality_features["mean_cloud_diameter"] = float(np.mean(cloud_diameter))
-        tonality_features["std_cloud_diameter"] = float(np.std(cloud_diameter, ddof=1)) if len(cloud_diameter) > 1 else 0.0
-    else:
-        tonality_features["mean_cloud_diameter"] = 0.0
-        tonality_features["std_cloud_diameter"] = 0.0
-
-    cloud_momentum = tension_dict.get("cloud_momentum", [])
-    if cloud_momentum:
-        tonality_features["mean_cloud_momentum"] = float(np.mean(cloud_momentum))
-        tonality_features["std_cloud_momentum"] = float(np.std(cloud_momentum, ddof=1)) if len(cloud_momentum) > 1 else 0.0
-    else:
-        tonality_features["mean_cloud_momentum"] = 0.0
-        tonality_features["std_cloud_momentum"] = 0.0
-
-    tensile_strain = tension_dict.get("tensile_strain", [])
-    if tensile_strain:
-        tonality_features["mean_tensile_strain"] = float(np.mean(tensile_strain))
-        tonality_features["std_tensile_strain"] = float(np.std(tensile_strain, ddof=1)) if len(tensile_strain) > 1 else 0.0
-    else:
-        tonality_features["mean_tensile_strain"] = 0.0
-        tonality_features["std_tensile_strain"] = 0.0
+    for name in ("cloud_diameter", "cloud_momentum", "tensile_strain"):
+        values = tension_dict.get(name, [])
+        tonality_features[f"mean_{name}"] = float(np.mean(values)) if values else 0.0
+        tonality_features[f"std_{name}"] = (
+            float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+        )
 
     # Keep the full dict for backward compatibility
     tonality_features["tonal_tension"] = tension_dict

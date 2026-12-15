@@ -41,7 +41,9 @@ def test_interval_entropy_uses_signed_intervals():
     # Absolute intervals would be [2, 2, 2] => entropy == 0.
     pitches = [60, 62, 60, 62]
     value = interval_entropy(pitches)
-    assert math.isclose(value, 0.9182958340544896, rel_tol=1e-9)
+    # Divided by log2 of the number of intervals (FANTASTIC's log2(23) is
+    # used only under fantastic_parity).
+    assert math.isclose(value, 0.9182958340544896 / math.log2(3), rel_tol=1e-9)
 
 
 def test_interval_aliases_share_implementation():

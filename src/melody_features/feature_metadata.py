@@ -239,7 +239,8 @@ def _get_feature_category(obj, domain: str = None, feature_name: str = None) -> 
         "tfdf_spearman", "tfdf_kendall", "norm_log_dist", "max_log_df", "min_log_df",
         "mean_log_df", "mean_global_local_weight",
         "mean_global_weight", "mean_log_tfdf",
-        "mean_document_frequency"
+        "mean_document_frequency", "std_global_local_weight", "std_global_weight",
+        "df_mean_entropy", "df_mean_productivity", "df_simpsons_d", "df_yules_k", "df_sichels_s", "df_honores_h", "tfidf_mean_entropy", "tfidf_yules_k", "tfidf_simpsons_d",
     }
 
     if feature_name and feature_name in corpus_feature_names:
@@ -641,6 +642,8 @@ _CORPUS_FEATURE_NAMES = frozenset(
         "tfdf_spearman", "tfdf_kendall", "norm_log_dist", "max_log_df", "min_log_df",
         "mean_log_df", "mean_global_local_weight", "mean_global_weight",
         "mean_log_tfdf", "mean_document_frequency",
+        "std_global_local_weight", "std_global_weight",
+        "df_mean_entropy", "df_mean_productivity", "df_simpsons_d", "df_yules_k", "df_sichels_s", "df_honores_h", "tfidf_mean_entropy", "tfidf_yules_k", "tfidf_simpsons_d",
     }
 )
 

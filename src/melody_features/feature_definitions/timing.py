@@ -1,6 +1,6 @@
 """Timing feature definitions."""
 
-import inspect
+import math
 from functools import lru_cache
 from typing import List, Optional
 
@@ -9,8 +9,8 @@ import numpy as np
 from ..algorithms import get_duration_ratios
 from ..utils.distributional import histogram_bins, transition_matrix_to_dict
 from ..feature_decorators import fantastic, jsymbolic, midi_toolbox, novel, rhythm, timing
-from ..feature_histogram import create_beat_histogram, create_rhythmic_value_histogram
-from ..feature_utils import _get_durations
+from ..feature_histogram import BeatHistogram, create_rhythmic_value_histogram
+from ..feature_utils import _get_durations, quarter_note_positions, quarter_note_ticks, tempo_segments
 from ..algorithms.meter_estimation import compute_onset_autocorrelation, duration_accent as _duration_accent
 from ..core.representations import Melody
 from ..utils.stats import get_mode, range_func
@@ -105,16 +105,14 @@ __all__ = [
 
 
 def _durdist1_categories(
-    starts: list[float], ends: list[float], tempo: float = 120.0
+    starts: list[float], ends: list[float], tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> np.ndarray:
     """Return 1-indexed MIDI Toolbox duration bins (1..9) for positive beat durations."""
     if not starts or not ends:
         return np.array([], dtype=int)
-    beat_durs = [
-        (float(end) - float(start)) * (tempo / 60.0)
-        for start, end in zip(starts, ends)
-        if float(end) > float(start)
-    ]
+    beat_durs = [d for d in _get_durations(starts, ends, tempo, tempo_changes) if d > 0.0]
     if not beat_durs:
         return np.array([], dtype=int)
     du = np.round(2 * np.log2(np.asarray(beat_durs, dtype=float))).astype(int)
@@ -123,9 +121,11 @@ def _durdist1_categories(
 
 
 def _durdist1_vector(
-    starts: list[float], ends: list[float], tempo: float = 120.0
+    starts: list[float], ends: list[float], tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> np.ndarray:
-    du = _durdist1_categories(starts, ends, tempo)
+    du = _durdist1_categories(starts, ends, tempo, tempo_changes=tempo_changes)
     if du.size == 0:
         return np.zeros(9, dtype=float)
     hist = np.zeros(9, dtype=float)
@@ -136,11 +136,13 @@ def _durdist1_vector(
 
 
 def _durdist2_matrix(
-    starts: list[float], ends: list[float], tempo: float = 120.0
+    starts: list[float], ends: list[float], tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> np.ndarray:
     """Second-order duration transition matrix (MIDI Toolbox `durdist2.m`)."""
     durd = np.zeros((9, 9), dtype=float)
-    du = _durdist1_categories(starts, ends, tempo)
+    du = _durdist1_categories(starts, ends, tempo, tempo_changes=tempo_changes)
     if du.size < 2:
         return durd
     for k in range(1, du.size):
@@ -154,7 +156,9 @@ def _durdist2_matrix(
 @rhythm
 @timing
 def durdist1(
-    starts: list[float], ends: list[float], tempo: float = 120.0
+    starts: list[float], ends: list[float], tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> dict[int, float]:
     """Note duration distribution in nine log-spaced beat bins.
 
@@ -168,6 +172,8 @@ def durdist1(
         Note offset times in seconds
     tempo : float
         Tempo in BPM (default 120)
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -176,14 +182,16 @@ def durdist1(
     """
     if not starts or not ends:
         return {}
-    vec = _durdist1_vector(starts, ends, tempo)
+    vec = _durdist1_vector(starts, ends, tempo, tempo_changes=tempo_changes)
     return {i + 1: float(vec[i]) for i in range(9) if vec[i] > 0}
 
 @midi_toolbox
 @rhythm
 @timing
 def durdist2(
-    starts: list[float], ends: list[float], tempo: float = 120.0
+    starts: list[float], ends: list[float], tempo: float = 120.0,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> dict:
     """Second-order duration transition distribution (MIDI Toolbox `durdist2.m`).
 
@@ -199,6 +207,8 @@ def durdist2(
         Note offset times in seconds
     tempo : float
         Tempo in BPM (default 120)
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -207,7 +217,7 @@ def durdist2(
     """
     if not starts or not ends:
         return {}
-    matrix = _durdist2_matrix(starts, ends, tempo)
+    matrix = _durdist2_matrix(starts, ends, tempo, tempo_changes=tempo_changes)
     return transition_matrix_to_dict(matrix, list(range(1, 10)))
 
 @fantastic
@@ -233,11 +243,38 @@ def initial_tempo(melody: Melody) -> float:
 def _get_tempo(melody: Melody) -> float:
     return initial_tempo(melody)
 
+def _tempo_weights(melody: Melody) -> list[tuple[float, float]]:
+    """``(seconds, bpm)`` for each tempo in force between first onset and last offset.
+
+    The window is the sounding passage (D9), so tempo events before the first
+    note or after the last one carry no weight, and no segment can have a
+    negative length (#27). Empty when the window is empty.
+    """
+    if not melody.starts or not melody.ends:
+        return []
+    window_start = float(min(melody.starts))
+    window_end = float(max(melody.ends))
+    if window_end <= window_start:
+        return []
+    segments = tempo_segments(melody.tempo, melody.tempo_changes)
+    weights = []
+    for i, (time, bpm) in enumerate(segments):
+        segment_end = segments[i + 1][0] if i + 1 < len(segments) else window_end
+        overlap = min(segment_end, window_end) - max(time, window_start)
+        if overlap > 0.0:
+            weights.append((overlap, bpm))
+    return weights
+
+
 @jsymbolic
 @rhythm
 @timing
 def mean_tempo(melody: Melody) -> float:
-    """The mean tempo of the melody.
+    """The mean tempo of the melody, weighted by time.
+
+    Each tempo is weighted by how long it is in force between the first onset
+    and the last offset, so the result always lies between the slowest and
+    fastest tempo heard.
 
     Parameters
     ----------
@@ -249,33 +286,19 @@ def mean_tempo(melody: Melody) -> float:
     float
         Mean tempo of melody in bpm
     """
-    if not melody.tempo_changes:
-        return melody.tempo
-
-    total_duration = max(melody.ends) if melody.ends else 0
-    if total_duration == 0:
-        return melody.tempo
-
-    weighted_sum = 0.0
-    last_time = 0.0
-    last_tempo = melody.tempo
-
-    for time, tempo in melody.tempo_changes:
-        duration = time - last_time
-        weighted_sum += last_tempo * duration
-        last_time = time
-        last_tempo = tempo
-
-    final_duration = total_duration - last_time
-    weighted_sum += last_tempo * final_duration
-
-    return float(weighted_sum / total_duration)
+    weights = _tempo_weights(melody)
+    if not weights:
+        return float(melody.tempo)
+    total = sum(duration for duration, _ in weights)
+    return float(sum(duration * bpm for duration, bpm in weights) / total)
 
 @jsymbolic
 @rhythm
 @timing
 def tempo_variability(melody: Melody) -> float:
-    """The duration-weighted variability of tempo across the melody.
+    """The time-weighted variability of tempo across the melody.
+
+    Uses the same window and weights as :func:`mean_tempo`.
 
     Parameters
     ----------
@@ -285,52 +308,23 @@ def tempo_variability(melody: Melody) -> float:
     Returns
     -------
     float
-        Weighted population standard deviation (BPM) of tempo segments.
+        Time-weighted population standard deviation (BPM) of the tempo. A
+        population SD, since the weights are durations, not a sample of tempi.
     """
-    if not melody.tempo_changes:
+    weights = _tempo_weights(melody)
+    if len(weights) < 2:
         return 0.0
-    if not melody.ends:
-        return 0.0
-
-    total_duration = max(melody.ends)
-    if total_duration <= 0.0:
-        return 0.0
-
-    segments: list[tuple[float, float]] = []
-    current_time = 0.0
-    current_tempo = float(melody.tempo)
-
-    for change_time, new_tempo in melody.tempo_changes:
-        change_time = float(change_time)
-        if change_time <= current_time:
-            current_tempo = float(new_tempo)
-            continue
-        segment_end = min(change_time, total_duration)
-        segment_duration = segment_end - current_time
-        if segment_duration > 0.0:
-            segments.append((segment_duration, current_tempo))
-        current_time = segment_end
-        current_tempo = float(new_tempo)
-        if current_time >= total_duration:
-            break
-
-    if current_time < total_duration:
-        segments.append((total_duration - current_time, current_tempo))
-
-    if not segments:
-        return 0.0
-
-    weighted_mean = sum(duration * tempo for duration, tempo in segments) / total_duration
+    total = sum(duration for duration, _ in weights)
+    weighted_mean = sum(duration * bpm for duration, bpm in weights) / total
     weighted_variance = (
-        sum(duration * ((tempo - weighted_mean) ** 2) for duration, tempo in segments)
-        / total_duration
+        sum(duration * ((bpm - weighted_mean) ** 2) for duration, bpm in weights) / total
     )
     return float(np.sqrt(weighted_variance))
 
 @fantastic
 @rhythm
 @timing
-def duration_range(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def duration_range(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The range between the longest and shortest note duration in quarter notes.
 
     Parameters
@@ -345,7 +339,7 @@ def duration_range(starts: list[float], ends: list[float], tempo: float = 120.0)
     float
         Range between longest and shortest duration
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0.0
     return float(range_func(durations))
@@ -353,7 +347,7 @@ def duration_range(starts: list[float], ends: list[float], tempo: float = 120.0)
 @novel
 @rhythm
 @timing
-def mean_duration(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def mean_duration(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The mean note duration in quarter notes, computed from the raw durations.
 
     Parameters
@@ -364,6 +358,8 @@ def mean_duration(starts: list[float], ends: list[float], tempo: float = 120.0) 
         List of note end times (in seconds)
     tempo : float
         Tempo in BPM (beats per minute), default 120.0
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -374,7 +370,7 @@ def mean_duration(starts: list[float], ends: list[float], tempo: float = 120.0) 
     ----
     We use raw durations here (in the style of FANTASTIC), rather than jSymbolic's quantized rhythmic-value bins.
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0.0
 
@@ -412,7 +408,7 @@ def average_note_duration(starts: list[float], ends: list[float]) -> float:
 @novel
 @rhythm
 @timing
-def duration_standard_deviation(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def duration_standard_deviation(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The standard deviation of note durations in quarter notes.
 
     Parameters
@@ -427,7 +423,7 @@ def duration_standard_deviation(starts: list[float], ends: list[float], tempo: f
     float
         Standard deviation of note durations
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0.0
     return float(np.std(durations, ddof=1))
@@ -459,7 +455,7 @@ def variability_of_note_durations(starts: list[float], ends: list[float]) -> flo
 @jsymbolic
 @rhythm
 @timing
-def modal_duration(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def modal_duration(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """
     The modal raw note duration in quarter notes.
 
@@ -471,6 +467,8 @@ def modal_duration(starts: list[float], ends: list[float], tempo: float = 120.0)
         List of note end times (in seconds)
     tempo : float
         Tempo in BPM (beats per minute), default 120.0
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -483,7 +481,7 @@ def modal_duration(starts: list[float], ends: list[float], tempo: float = 120.0)
     from jSymbolic `most_common_rhythmic_value`, which uses the modal
     bin in a 12-bin rhythmic-value histogram.
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0.0
 
@@ -514,7 +512,7 @@ total_number_of_notes = length
 @novel
 @rhythm
 @timing
-def number_of_unique_durations(starts: list[float], ends: list[float], tempo: float = 120.0) -> int:
+def number_of_unique_durations(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> int:
     """The number of unique note durations, measured in quarter notes.
 
     Parameters
@@ -529,7 +527,7 @@ def number_of_unique_durations(starts: list[float], ends: list[float], tempo: fl
     int
         Number of unique note durations
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return 0
     return int(len(set(durations)))
@@ -637,7 +635,13 @@ def note_density_variability(melody: Melody) -> float:
     if len(window_densities) < 2:
         return 0.0
 
-    return np.std(window_densities, ddof=1)
+    return float(np.std(window_densities, ddof=1))
+
+def _total_quarter_notes(melody: Melody) -> float:
+    """The melody's stored total duration in quarter notes, following the tempo map."""
+    tempo_changes = getattr(melody, "tempo_changes", None)
+    return quarter_note_positions([melody.total_duration], melody.tempo, tempo_changes)[0]
+
 
 @jsymbolic
 @rhythm
@@ -659,10 +663,7 @@ def note_density_per_quarter_note(melody: Melody) -> float:
     if not melody.starts:
         return 0.0
 
-    quarter_note_duration = 60.0 / melody.tempo
-    total_duration_seconds = melody.total_duration
-    total_duration_quarter_notes = total_duration_seconds / quarter_note_duration
-
+    total_duration_quarter_notes = _total_quarter_notes(melody)
     if total_duration_quarter_notes == 0:
         return 0.0
 
@@ -697,39 +698,30 @@ def note_density_per_quarter_note_variability(melody: Melody) -> float:
     if not melody.starts or not melody.ends or len(melody.starts) < 2:
         return 0.0
 
-    # Use 8-quarter-note windows (matching jSymbolic)
-    window_size_quarter_notes = 8.0
-    quarter_note_duration = 60.0 / melody.tempo
-    window_size_seconds = window_size_quarter_notes * quarter_note_duration
+    # Non-overlapping 8-quarter-note windows from 0 (matching jSymbolic),
+    # measured in quarter notes under the tempo map (#36).
+    window_size = 8.0
+    total = _total_quarter_notes(melody)
+    beat_starts = melody.beat_starts
     window_densities = []
-
-    # Start from 0 and create non-overlapping 8-quarter-note windows
-    start_time = 0.0
-    while start_time < melody.total_duration:
-        end_time = min(start_time + window_size_seconds, melody.total_duration)
-
-        # Count notes that start within this window
-        notes_in_window = sum(1 for start in melody.starts if start_time <= start < end_time)
-
-        window_duration_seconds = end_time - start_time
-        window_duration_quarter_notes = window_duration_seconds / quarter_note_duration
-
-        if window_duration_quarter_notes > 0:
-            # Calculate note density per quarter note for this window
-            density_per_quarter_note = float(notes_in_window) / window_duration_quarter_notes
-            window_densities.append(density_per_quarter_note)
-
-        start_time += window_size_seconds
+    window_start = 0.0
+    while window_start < total:
+        window_end = min(window_start + window_size, total)
+        notes_in_window = sum(1 for start in beat_starts if window_start <= start < window_end)
+        window_length = window_end - window_start
+        if window_length > 0:
+            window_densities.append(float(notes_in_window) / window_length)
+        window_start += window_size
 
     if len(window_densities) < 2:
         return 0.0
 
-    return np.std(window_densities, ddof=1)
+    return float(np.std(window_densities, ddof=1))
 
 @jsymbolic
 @rhythm
 @timing
-def duration_histogram(starts: list[float], ends: list[float], tempo: float = 120.0) -> dict:
+def duration_histogram(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> dict:
     """A histogram of note durations in quarter notes.
 
     Parameters
@@ -745,7 +737,7 @@ def duration_histogram(starts: list[float], ends: list[float], tempo: float = 12
         Histogram of note durations
     """
     # we use the simplified output once more
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations:
         return {}
     num_durations = max(1, len(set(durations)))
@@ -754,7 +746,7 @@ def duration_histogram(starts: list[float], ends: list[float], tempo: float = 12
 @jsymbolic
 @rhythm
 @timing
-def range_of_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def range_of_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The range of rhythmic values located within the 12-bin PPQN-based histogram. Durations are
     converted to quarter notes and mapped to 12 fixed rhythmic bins using midpoints. The
     returned value is the difference between the highest and lowest non-empty bins.
@@ -766,14 +758,17 @@ def range_of_rhythmic_values(starts: list[float], ends: list[float], tempo: floa
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Range in bins (int cast to float), 0 if no durations present
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -799,7 +794,7 @@ def range_of_rhythmic_values(starts: list[float], ends: list[float], tempo: floa
 @jsymbolic
 @rhythm
 @timing
-def number_of_different_rhythmic_values_present(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def number_of_different_rhythmic_values_present(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The number of distinct rhythmic value bins that are present in the melody (non-zero).
 
     Parameters
@@ -809,14 +804,17 @@ def number_of_different_rhythmic_values_present(starts: list[float], ends: list[
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Count of non-zero bins as a float (0.0 if no durations)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -833,7 +831,7 @@ def number_of_different_rhythmic_values_present(starts: list[float], ends: list[
 @jsymbolic
 @rhythm
 @timing
-def number_of_common_rhythmic_values_present(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def number_of_common_rhythmic_values_present(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The number of rhythmic value bins with normalized proportion >= 0.15.
 
     Parameters
@@ -843,14 +841,17 @@ def number_of_common_rhythmic_values_present(starts: list[float], ends: list[flo
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Count of bins with mass >= 0.15 as a float (0.0 if no durations)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -867,7 +868,7 @@ def number_of_common_rhythmic_values_present(starts: list[float], ends: list[flo
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_very_short_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_very_short_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of the two shortest rhythmic bins (indexes 0 and 1).
 
     Parameters
@@ -877,14 +878,17 @@ def prevalence_of_very_short_rhythmic_values(starts: list[float], ends: list[flo
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Proportion in [0, 1] for bins 0 and 1 combined (0.0 if no durations)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -896,7 +900,7 @@ def prevalence_of_very_short_rhythmic_values(starts: list[float], ends: list[flo
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_short_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_short_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of the three shortest rhythmic bins (indexes 0, 1, and 2).
 
     Parameters
@@ -906,7 +910,10 @@ def prevalence_of_short_rhythmic_values(starts: list[float], ends: list[float], 
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -919,7 +926,7 @@ def prevalence_of_short_rhythmic_values(starts: list[float], ends: list[float], 
     (e.g., short/medium/long), so these prevalence values are not mutually
     exclusive and can sum to more than 1.0.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -931,7 +938,7 @@ def prevalence_of_short_rhythmic_values(starts: list[float], ends: list[float], 
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_medium_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_medium_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of rhythmic bins 2 to 6 (8th notes to half notes).
 
     Parameters
@@ -941,7 +948,10 @@ def prevalence_of_medium_rhythmic_values(starts: list[float], ends: list[float],
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -954,7 +964,7 @@ def prevalence_of_medium_rhythmic_values(starts: list[float], ends: list[float],
     (e.g., short/medium/long), so these prevalence values are not mutually
     exclusive and can sum to more than 1.0.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -972,7 +982,7 @@ def prevalence_of_medium_rhythmic_values(starts: list[float], ends: list[float],
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_long_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_long_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of rhythmic bins 6 to 11 (half notes to dotted double whole notes or more).
 
     Parameters
@@ -982,7 +992,10 @@ def prevalence_of_long_rhythmic_values(starts: list[float], ends: list[float], t
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -995,7 +1008,7 @@ def prevalence_of_long_rhythmic_values(starts: list[float], ends: list[float], t
     (e.g., short/medium/long), so these prevalence values are not mutually
     exclusive and can sum to more than 1.0.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1014,7 +1027,7 @@ def prevalence_of_long_rhythmic_values(starts: list[float], ends: list[float], t
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_very_long_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_very_long_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of rhythmic bins 9 to 11 (dotted whole notes to dotted double whole notes or more).
 
     Parameters
@@ -1024,14 +1037,17 @@ def prevalence_of_very_long_rhythmic_values(starts: list[float], ends: list[floa
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Proportion in [0, 1] for bins 9..11 combined (0.0 if no durations)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1047,7 +1063,7 @@ def prevalence_of_very_long_rhythmic_values(starts: list[float], ends: list[floa
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_dotted_notes(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_dotted_notes(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The sum of dotted rhythmic bins: 3, 5, 7, 9, 11.
 
     Parameters
@@ -1057,14 +1073,17 @@ def prevalence_of_dotted_notes(starts: list[float], ends: list[float], tempo: fl
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Proportion in [0, 1] for dotted bins combined (0.0 if no durations)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1082,7 +1101,7 @@ def prevalence_of_dotted_notes(starts: list[float], ends: list[float], tempo: fl
 @jsymbolic
 @rhythm
 @timing
-def shortest_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def shortest_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The shortest quantized (non-zero) rhythmic-bin value (in quarter notes).
 
     Parameters
@@ -1092,7 +1111,10 @@ def shortest_rhythmic_value(starts: list[float], ends: list[float], tempo: float
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -1104,7 +1126,7 @@ def shortest_rhythmic_value(starts: list[float], ends: list[float], tempo: float
     This returns the ideal value of the shortest occupied histogram bin, not
     the raw minimum note duration.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1119,7 +1141,7 @@ def shortest_rhythmic_value(starts: list[float], ends: list[float], tempo: float
 @jsymbolic
 @rhythm
 @timing
-def longest_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def longest_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The longest quantized rhythmic-bin value (in quarter notes).
 
     Parameters
@@ -1129,7 +1151,10 @@ def longest_rhythmic_value(starts: list[float], ends: list[float], tempo: float 
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -1141,7 +1166,7 @@ def longest_rhythmic_value(starts: list[float], ends: list[float], tempo: float 
     This returns the ideal value of the longest occupied histogram bin, not the
     raw maximum note duration.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1156,7 +1181,7 @@ def longest_rhythmic_value(starts: list[float], ends: list[float], tempo: float 
 @jsymbolic
 @rhythm
 @timing
-def mean_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def mean_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The mean quantized rhythmic value in quarter notes.
 
     Parameters
@@ -1166,7 +1191,10 @@ def mean_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 1
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -1177,7 +1205,7 @@ def mean_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 1
     ----
     Uses histogram-bin ideal values rather than raw note durations.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1194,7 +1222,7 @@ def mean_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 1
 @jsymbolic
 @rhythm
 @timing
-def most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """
     The modal quantized rhythmic value (in quarter notes).
 
@@ -1205,7 +1233,10 @@ def most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: fl
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
@@ -1216,7 +1247,7 @@ def most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: fl
     ----
     Uses rhythmic-value mode from a 12-bin histogram. Differs from `modal_duration`, which computes a raw-duration mode in quarter-note units.
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1236,7 +1267,7 @@ def most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: fl
 @jsymbolic
 @rhythm
 @timing
-def prevalence_of_most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def prevalence_of_most_common_rhythmic_value(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The proportion (0.0 - 1.0) of the modal rhythmic bin.
 
     Parameters
@@ -1246,14 +1277,17 @@ def prevalence_of_most_common_rhythmic_value(starts: list[float], ends: list[flo
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Proportion (0.0 - 1.0) of the modal rhythmic bin (0.0 if empty)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1267,7 +1301,7 @@ def prevalence_of_most_common_rhythmic_value(starts: list[float], ends: list[flo
 @jsymbolic
 @rhythm
 @timing
-def relative_prevalence_of_most_common_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def relative_prevalence_of_most_common_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The ratio of the second-most-common rhythmic bin to the most common bin.
 
     Parameters
@@ -1277,14 +1311,17 @@ def relative_prevalence_of_most_common_rhythmic_values(starts: list[float], ends
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Ratio of the second-most-common rhythmic bin to the most common bin (0.0 if empty)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1317,7 +1354,7 @@ def relative_prevalence_of_most_common_rhythmic_values(starts: list[float], ends
 @jsymbolic
 @rhythm
 @timing
-def difference_between_most_common_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def difference_between_most_common_rhythmic_values(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The absolute difference in bins between most and second most common rhythmic values.
 
     Parameters
@@ -1327,14 +1364,17 @@ def difference_between_most_common_rhythmic_values(starts: list[float], ends: li
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Absolute difference in bins between most and second most common rhythmic values (0.0 if empty)
     """
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return 0.0
 
@@ -1359,9 +1399,9 @@ def difference_between_most_common_rhythmic_values(starts: list[float], ends: li
 
     return float(abs(most_idx - second_idx))
 
-def _rhythmic_run_lengths(starts: list[float], ends: list[float], tempo: float = 120.0) -> List[int]:
+def _rhythmic_run_lengths(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> List[int]:
     """Helper function to compute run lengths of identical rhythmic bins for a melody."""
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return []
     rvh = create_rhythmic_value_histogram(durations_qn, ppqn=1)
@@ -1382,13 +1422,13 @@ def _rhythmic_run_lengths(starts: list[float], ends: list[float], tempo: float =
 @jsymbolic
 @rhythm
 @timing
-def mean_rhythmic_value_run_length(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def mean_rhythmic_value_run_length(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The mean run length of identical rhythmic values across the melody. Run length is the number of consecutive
     notes with the same rhythmic value.
 
     Returns 0.0 if there are fewer than 1 notes.
     """
-    runs = _rhythmic_run_lengths(starts, ends, tempo)
+    runs = _rhythmic_run_lengths(starts, ends, tempo, tempo_changes=tempo_changes)
     if not runs:
         return 0.0
     return float(np.mean(runs))
@@ -1396,10 +1436,10 @@ def mean_rhythmic_value_run_length(starts: list[float], ends: list[float], tempo
 @jsymbolic
 @rhythm
 @timing
-def median_rhythmic_value_run_length(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def median_rhythmic_value_run_length(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The median run length of identical rhythmic values across the melody. Run length is the number of consecutive
     notes with the same rhythmic value."""
-    runs = _rhythmic_run_lengths(starts, ends, tempo)
+    runs = _rhythmic_run_lengths(starts, ends, tempo, tempo_changes=tempo_changes)
     if not runs:
         return 0.0
     return float(np.median(runs))
@@ -1407,17 +1447,17 @@ def median_rhythmic_value_run_length(starts: list[float], ends: list[float], tem
 @jsymbolic
 @rhythm
 @timing
-def variability_in_rhythmic_value_run_lengths(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def variability_in_rhythmic_value_run_lengths(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The standard deviation of rhythmic value run lengths. Run length is the number of consecutive
     notes with the same rhythmic value."""
-    runs = _rhythmic_run_lengths(starts, ends, tempo)
+    runs = _rhythmic_run_lengths(starts, ends, tempo, tempo_changes=tempo_changes)
     if not runs or len(runs) == 1:
         return 0.0
     return float(np.std(runs, ddof=1))
 
-def _rhythmic_value_offsets(starts: list[float], ends: list[float], tempo: float = 120.0) -> List[float]:
+def _rhythmic_value_offsets(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> List[float]:
     """Helper function to compute absolute offsets (in quarter notes) from nearest ideal value for each note."""
-    durations_qn = _get_durations(starts, ends, tempo)
+    durations_qn = _get_durations(starts, ends, tempo, tempo_changes)
     if not durations_qn:
         return []
     rvh = create_rhythmic_value_histogram(durations_qn, ppqn=1)
@@ -1432,7 +1472,7 @@ def _rhythmic_value_offsets(starts: list[float], ends: list[float], tempo: float
 @jsymbolic
 @rhythm
 @timing
-def mean_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def mean_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The mean quantized offset from the nearest ideal rhythmic value (in quarter notes).
 
     Parameters
@@ -1442,14 +1482,17 @@ def mean_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: fl
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Mean quantized offset from the nearest ideal rhythmic value (in quarter notes) (0.0 if no durations)
     """
-    offsets = _rhythmic_value_offsets(starts, ends, tempo)
+    offsets = _rhythmic_value_offsets(starts, ends, tempo, tempo_changes=tempo_changes)
     if not offsets:
         return 0.0
     return float(np.mean(offsets))
@@ -1457,7 +1500,7 @@ def mean_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: fl
 @jsymbolic
 @rhythm
 @timing
-def median_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def median_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The median quantized offset from the nearest ideal rhythmic value (in quarter notes).
 
     Parameters
@@ -1467,14 +1510,17 @@ def median_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: 
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Median quantized offset from the nearest ideal rhythmic value (in quarter notes) (0.0 if no durations)
     """
-    offsets = _rhythmic_value_offsets(starts, ends, tempo)
+    offsets = _rhythmic_value_offsets(starts, ends, tempo, tempo_changes=tempo_changes)
     if not offsets:
         return 0.0
     return float(np.median(offsets))
@@ -1482,7 +1528,7 @@ def median_rhythmic_value_offset(starts: list[float], ends: list[float], tempo: 
 @jsymbolic
 @rhythm
 @timing
-def variability_of_rhythmic_value_offsets(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def variability_of_rhythmic_value_offsets(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The standard deviation of rhythmic value offsets (in quarter notes).
 
     Parameters
@@ -1492,17 +1538,64 @@ def variability_of_rhythmic_value_offsets(starts: list[float], ends: list[float]
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
 
     Returns
     -------
     float
         Standard deviation of rhythmic value offsets (in quarter notes) (0.0 if no durations)
     """
-    offsets = _rhythmic_value_offsets(starts, ends, tempo)
+    offsets = _rhythmic_value_offsets(starts, ends, tempo, tempo_changes=tempo_changes)
     if not offsets or len(offsets) == 1:
         return 0.0
     return float(np.std(offsets, ddof=1))
+
+def _complete_rests_ticks(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    ppqn: int = 480,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
+) -> tuple[list[int], int]:
+    """Complete rests in ticks, and the length of the passage in ticks.
+
+    A complete rest is a stretch with no note sounding. The passage runs from
+    time 0 to ``total_duration`` (the file's stored length, which may include
+    trailing silence; jSymbolic measures rests over the same span), or to the
+    last offset when no length is given or it is shorter (#38: this used to add
+    a constant quarter-note rest to every melody). Times are rounded to ticks
+    under the tempo map, and rests are read from the sorted note spans
+    directly instead of from a per-tick mask (#41).
+    """
+    if not starts or not ends or len(starts) != len(ends):
+        return [], 0
+    start_ticks = quarter_note_ticks(starts, tempo, ppqn, tempo_changes)
+    end_ticks = quarter_note_ticks(ends, tempo, ppqn, tempo_changes)
+    passage_ticks = max(0, max(end_ticks))
+    if total_duration is not None and float(total_duration) > 0.0:
+        passage_ticks = max(
+            passage_ticks, quarter_note_ticks([total_duration], tempo, ppqn, tempo_changes)[0]
+        )
+    if passage_ticks <= 0:
+        return [], 0
+
+    rests: list[int] = []
+    cursor = 0
+    for s_tick, e_tick in sorted(zip(start_ticks, end_ticks)):
+        if e_tick <= s_tick:
+            continue
+        s_tick = max(0, s_tick)
+        if s_tick > cursor:
+            rests.append(s_tick - cursor)
+        cursor = max(cursor, e_tick)
+    if passage_ticks > cursor:
+        rests.append(passage_ticks - cursor)
+    return rests, passage_ticks
+
 
 def _silent_run_lengths_qn(
     starts: list[float],
@@ -1510,57 +1603,12 @@ def _silent_run_lengths_qn(
     tempo: float = 120.0,
     ppqn: int = 480,
     min_qn_threshold: float = 0.1,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> list[float]:
-    """Return list of complete rest lengths in quarter notes, filtered by threshold. By complete rest,
-    we mean that there is nothing sounding at all at any time during the rest.
-
-    Discretizes time to ticks (constant tempo), builds a per-tick pitched-activity mask,
-    adds a 1-quarter-note silent tail, collects silent run lengths, converts to quarter
-    notes, and filters out runs shorter than min_qn_threshold.
-    """
-    if not starts or not ends or len(starts) != len(ends):
-        return []
-
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-
-    start_ticks = [to_ticks(s) for s in starts]
-    end_ticks = [to_ticks(e) for e in ends]
-    if not end_ticks:
-        return []
-
-    duration_in_ticks = max(0, max(end_ticks))
-    if duration_in_ticks <= 0:
-        return []
-
-    total_ticks = duration_in_ticks + int(ppqn)
-
-    active = [False] * total_ticks
-    for s_tick, e_tick in zip(start_ticks, end_ticks):
-        if e_tick <= s_tick:
-            continue
-        a = max(0, min(total_ticks - 1, s_tick))
-        b = max(0, min(total_ticks, e_tick))
-        for t in range(a, b):
-            active[t] = True
-
-    runs_ticks: list[int] = []
-    current = 0
-    for t in range(total_ticks):
-        if not active[t]:
-            current += 1
-        else:
-            if current > 0:
-                runs_ticks.append(current)
-                current = 0
-    if current > 0:
-        runs_ticks.append(current)
-
-    if not runs_ticks:
-        return []
-
-    qn_per_tick = seconds_per_tick / (60.0 / float(tempo))
-    runs_qn = [(rl * qn_per_tick) for rl in runs_ticks]
+    """Complete rest lengths in quarter notes, ignoring rests shorter than ``min_qn_threshold``."""
+    rests, _ = _complete_rests_ticks(starts, ends, tempo, ppqn, tempo_changes, total_duration)
+    runs_qn = [rest / float(ppqn) for rest in rests]
     return [rl for rl in runs_qn if rl >= float(min_qn_threshold)]
 
 @jsymbolic
@@ -1571,6 +1619,9 @@ def complete_rests_fraction(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> float:
     """The fraction of the total duration during which no pitched notes are sounding.
 
@@ -1581,9 +1632,15 @@ def complete_rests_fraction(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
+    total_duration : float, optional
+        Length of the passage in seconds, including any trailing silence (the
+        file's stored length). Defaults to the last note offset.
 
     Returns
     -------
@@ -1599,24 +1656,12 @@ def complete_rests_fraction(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    runs_qn = _silent_run_lengths_qn(starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.0)
-
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    end_ticks = [to_ticks(e) for e in ends]
-    if not end_ticks:
+    rests, passage_ticks = _complete_rests_ticks(
+        starts, ends, tempo, ppqn, tempo_changes, total_duration
+    )
+    if passage_ticks <= 0:
         return 0.0
-    duration_in_ticks = max(0, max(end_ticks))
-    if duration_in_ticks <= 0:
-        return 0.0
-    total_ticks = duration_in_ticks + int(ppqn)
-    qn_per_tick = seconds_per_tick / (60.0 / float(tempo))
-    total_qn = total_ticks * qn_per_tick
-
-    rest_qn = sum(runs_qn) if runs_qn else 0.0
-    if total_qn <= 0.0:
-        return 0.0
-    return float(rest_qn / total_qn)
+    return float(sum(rests) / passage_ticks)
 
 @jsymbolic
 @rhythm
@@ -1626,6 +1671,9 @@ def longest_complete_rest(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> float:
     """The longest uninterrupted complete rest in quarter-note units (ignoring rests shorter than 0.1 QN).
 
@@ -1636,9 +1684,15 @@ def longest_complete_rest(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
+    total_duration : float, optional
+        Length of the passage in seconds, including any trailing silence (the
+        file's stored length). Defaults to the last note offset.
 
     Returns
     -------
@@ -1648,7 +1702,10 @@ def longest_complete_rest(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    runs_qn = _silent_run_lengths_qn(starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1)
+    runs_qn = _silent_run_lengths_qn(
+        starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1,
+        tempo_changes=tempo_changes, total_duration=total_duration,
+    )
     if not runs_qn:
         return 0.0
     return float(max(runs_qn))
@@ -1661,6 +1718,9 @@ def mean_complete_rest_duration(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> float:
     """The mean duration of complete rests in quarter-note units (ignoring rests shorter than 0.1 QN).
 
@@ -1671,9 +1731,15 @@ def mean_complete_rest_duration(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
+    total_duration : float, optional
+        Length of the passage in seconds, including any trailing silence (the
+        file's stored length). Defaults to the last note offset.
 
     Returns
     -------
@@ -1683,7 +1749,10 @@ def mean_complete_rest_duration(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    runs_qn = _silent_run_lengths_qn(starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1)
+    runs_qn = _silent_run_lengths_qn(
+        starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1,
+        tempo_changes=tempo_changes, total_duration=total_duration,
+    )
     if not runs_qn:
         return 0.0
     return float(np.mean(runs_qn))
@@ -1696,6 +1765,9 @@ def median_complete_rest_duration(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> float:
     """The median duration of complete rests in quarter-note units (ignoring rests shorter than 0.1 QN).
 
@@ -1706,9 +1778,15 @@ def median_complete_rest_duration(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
+    total_duration : float, optional
+        Length of the passage in seconds, including any trailing silence (the
+        file's stored length). Defaults to the last note offset.
 
     Returns
     -------
@@ -1718,7 +1796,10 @@ def median_complete_rest_duration(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    runs_qn = _silent_run_lengths_qn(starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1)
+    runs_qn = _silent_run_lengths_qn(
+        starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1,
+        tempo_changes=tempo_changes, total_duration=total_duration,
+    )
     if not runs_qn:
         return 0.0
     return float(np.median(runs_qn))
@@ -1731,6 +1812,9 @@ def variability_of_complete_rest_durations(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+    total_duration: Optional[float] = None,
 ) -> float:
     """The standard deviation of complete rest durations in quarter notes (ignoring rests shorter than 0.1 QN).
 
@@ -1741,9 +1825,15 @@ def variability_of_complete_rest_durations(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
+    total_duration : float, optional
+        Length of the passage in seconds, including any trailing silence (the
+        file's stored length). Defaults to the last note offset.
 
     Returns
     -------
@@ -1753,7 +1843,10 @@ def variability_of_complete_rest_durations(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    runs_qn = _silent_run_lengths_qn(starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1)
+    runs_qn = _silent_run_lengths_qn(
+        starts, ends, tempo=tempo, ppqn=ppqn, min_qn_threshold=0.1,
+        tempo_changes=tempo_changes, total_duration=total_duration,
+    )
     if len(runs_qn) < 2:
         return 0.0
     return float(np.std(runs_qn, ddof=1))
@@ -1789,6 +1882,31 @@ def _calculate_thresholded_peak_table(values: list[float]) -> list[list[float]]:
                     table[i][j] = 0.0
     return table
 
+class _ExactBeatHistogram(BeatHistogram):
+    """Beat histogram whose autocorrelation is computed in integers.
+
+    The rhythm score is a count of onsets per tick, so its autocorrelation is
+    a sequence of integers. The FFT gives them with rounding noise that
+    differs between CPUs and numpy versions, and the strongest-pulse features
+    take an argmax over bins that are often exactly tied, so the noise used to
+    pick the winning bin (60 BPM on one machine, 40 BPM on another). Rounding
+    the FFT result to integers and leaving out jSymbolic's division by the
+    series length (the histogram is normalised afterwards, so it cancels)
+    makes every bin an exact sum and ties exact. ``np.argmax`` then picks the
+    lowest tied BPM, as jSymbolic's strict ``>`` scan does.
+    """
+
+    @staticmethod
+    def _autocorrelate(series: List[int]) -> List[float]:
+        values = np.asarray(series, dtype=np.float64)
+        n = len(values)
+        if n == 0:
+            return []
+        spectrum = np.fft.rfft(values, n=2 * n)
+        autocorr = np.fft.irfft(spectrum * np.conj(spectrum), n=2 * n)[:n]
+        return [float(v) for v in np.rint(autocorr)]
+
+
 @lru_cache(maxsize=256)
 def _get_beat_histogram_values_from_ticks(
     start_ticks: tuple[int, ...],
@@ -1796,9 +1914,12 @@ def _get_beat_histogram_values_from_ticks(
     tempo: float,
     ppqn: int,
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """LRU-cached beat histogram arrays (normal, standardized) from tick inputs.
-    This is cached to avoid recomputing the beat histogram for the same start and end ticks, or worse, the autocorrelation.
-    We've optimised the beat histogram computation to be more efficient, but caching still makes sense to me at this time."""
+    """Beat histogram arrays (normal, 120-BPM standardized) from note ticks.
+
+    ``tempo`` sets the ticks per second used to map tick lags to BPM bins:
+    the mean tempo of the passage when the tempo changes. Cached because
+    every beat-histogram feature asks for the same melody's histogram.
+    """
     if not end_ticks:
         return tuple(), tuple()
     duration_in_ticks = max(0, max(end_ticks))
@@ -1812,31 +1933,78 @@ def _get_beat_histogram_values_from_ticks(
             rhythm_score[tick] += 1
 
     mean_ticks_per_second = float(ppqn) * (float(tempo) / 60.0)
-    bh = create_beat_histogram(
+    bh = _ExactBeatHistogram(
         rhythm_score=rhythm_score,
         mean_ticks_per_second=mean_ticks_per_second,
         ppqn=ppqn,
     )
     return tuple(bh.beat_histogram), tuple(bh.beat_histogram_120_bpm_standardized)
 
-@lru_cache(maxsize=256)
-def _compute_beat_histogram_tables(
-    starts: tuple[float, ...], ends: tuple[float, ...], tempo: float, ppqn: int
-) -> tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]:
-    """Compute thresholded peak tables for normal and 120-BPM-standardized beat histograms."""
+
+def _beat_ticks(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    ppqn: int = 480,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+) -> tuple[tuple[int, ...], tuple[int, ...], float]:
+    """Note ticks under the tempo map, and the tempo that maps ticks to seconds.
+
+    With one tempo that is the tempo itself. With tempo changes it is the
+    mean over the passage, quarter notes per minute up to the last offset,
+    so that tick lags map to the BPM a listener hears on average (jSymbolic's
+    mean ticks per second).
+    """
+    start_ticks = tuple(quarter_note_ticks(starts, tempo, ppqn, tempo_changes))
+    end_ticks = tuple(quarter_note_ticks(ends, tempo, ppqn, tempo_changes))
+    segments = tempo_segments(tempo, tempo_changes)
+    histogram_tempo = segments[0][1]
+    if len(segments) > 1 and ends:
+        last = max(float(e) for e in ends)
+        if last > 0.0:
+            histogram_tempo = 60.0 * quarter_note_positions([last], tempo, segments)[0] / last
+    return start_ticks, end_ticks, float(histogram_tempo)
+
+
+def _beat_histograms(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    ppqn: int = 480,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Beat histograms (normal, standardized) of a melody given in seconds.
+
+    Empty when there are no notes or ``starts`` and ``ends`` do not match.
+    """
     if not starts or not ends or len(starts) != len(ends):
-        return (), ()
+        return tuple(), tuple()
+    start_ticks, end_ticks, histogram_tempo = _beat_ticks(starts, ends, tempo, ppqn, tempo_changes)
+    return _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, histogram_tempo, int(ppqn))
 
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
 
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-
-    normal_vals, std_vals = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+@lru_cache(maxsize=256)
+def _peak_tables(
+    normal_vals: tuple[float, ...], std_vals: tuple[float, ...]
+) -> tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]:
     normal_table = _calculate_thresholded_peak_table(list(normal_vals))
     std_table = _calculate_thresholded_peak_table(list(std_vals))
     return tuple(tuple(row) for row in normal_table), tuple(tuple(row) for row in std_table)
+
+
+def _compute_beat_histogram_tables(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    ppqn: int = 480,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+) -> tuple[tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]]:
+    """Thresholded peak tables for the normal and 120-BPM-standardized beat histograms."""
+    normal_vals, std_vals = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
+    if not normal_vals:
+        return (), ()
+    return _peak_tables(normal_vals, std_vals)
+
 
 def _count_strong_pulses(table: list[list[float]], column_index: int = 0) -> float:
     """Count peaks in BPM bins 40-200 whose thresholded value in the given column is non-zero."""
@@ -1859,6 +2027,8 @@ def strongest_rhythmic_pulse(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The bin index (BPM) of the maximum beat histogram magnitude.
 
@@ -1869,7 +2039,10 @@ def strongest_rhythmic_pulse(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -1880,13 +2053,7 @@ def strongest_rhythmic_pulse(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
@@ -1900,6 +2067,8 @@ def strongest_rhythmic_pulse_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The bin index (BPM) of the maximum in the 120-BPM standardized beat histogram.
 
@@ -1910,7 +2079,10 @@ def strongest_rhythmic_pulse_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -1921,13 +2093,7 @@ def strongest_rhythmic_pulse_tempo_standardized(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
@@ -1941,6 +2107,8 @@ def second_strongest_rhythmic_pulse(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The bin index (BPM) of the second-highest magnitude in the beat histogram.
 
@@ -1951,7 +2119,10 @@ def second_strongest_rhythmic_pulse(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -1962,13 +2133,7 @@ def second_strongest_rhythmic_pulse(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) < 2:
         return 0.0
 
@@ -1989,6 +2154,8 @@ def second_strongest_rhythmic_pulse_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The bin index (BPM) of the second-highest magnitude in the 120-BPM standardized beat histogram.
 
@@ -1999,7 +2166,10 @@ def second_strongest_rhythmic_pulse_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2010,13 +2180,7 @@ def second_strongest_rhythmic_pulse_tempo_standardized(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) < 2:
         return 0.0
 
@@ -2037,6 +2201,8 @@ def harmonicity_of_two_strongest_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The ratio of higher to lower bin index of the two strongest rhythmic pulses.
 
@@ -2047,7 +2213,10 @@ def harmonicity_of_two_strongest_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2066,18 +2235,11 @@ def harmonicity_of_two_strongest_rhythmic_pulses(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
-    normal_table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    normal_table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not normal_table:
         return 0.0
 
@@ -2100,7 +2262,8 @@ def harmonicity_of_two_strongest_rhythmic_pulses(
             second_max_idx = bin
 
     # Calculate the feature value
-    if second_max_idx == 0 or max_idx == 0:
+    # An empty histogram (no inter-onset structure, e.g. one note) has no pulses.
+    if max_value == 0.0 or second_max_idx == 0 or max_idx == 0:
         value = 0.0
     elif max_idx > second_max_idx:
         value = float(max_idx) / float(second_max_idx)
@@ -2117,6 +2280,8 @@ def harmonicity_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The ratio of higher to lower bin index of the two strongest rhythmic pulses (120-BPM standardized histogram).
 
@@ -2127,7 +2292,10 @@ def harmonicity_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2146,18 +2314,11 @@ def harmonicity_of_two_strongest_rhythmic_pulses_tempo_standardized(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
-    _, std_table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, std_table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not std_table:
         return 0.0
 
@@ -2180,7 +2341,8 @@ def harmonicity_of_two_strongest_rhythmic_pulses_tempo_standardized(
             second_max_idx = bin
 
     # Calculate the feature value
-    if second_max_idx == 0 or max_idx == 0:
+    # An empty histogram (no inter-onset structure, e.g. one note) has no pulses.
+    if max_value == 0.0 or second_max_idx == 0 or max_idx == 0:
         value = 0.0
     elif max_idx > second_max_idx:
         value = float(max_idx) / float(second_max_idx)
@@ -2197,6 +2359,8 @@ def strength_of_strongest_rhythmic_pulse(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The magnitude of the beat histogram bin with the highest magnitude.
 
@@ -2207,7 +2371,10 @@ def strength_of_strongest_rhythmic_pulse(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2218,13 +2385,7 @@ def strength_of_strongest_rhythmic_pulse(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
     return float(max(values))
@@ -2237,6 +2398,8 @@ def strength_of_strongest_rhythmic_pulse_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The magnitude of the tempo-standardized beat histogram bin with the highest magnitude.
 
@@ -2247,7 +2410,10 @@ def strength_of_strongest_rhythmic_pulse_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2258,13 +2424,7 @@ def strength_of_strongest_rhythmic_pulse_tempo_standardized(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
     return float(max(values))
@@ -2277,6 +2437,8 @@ def strength_of_second_strongest_rhythmic_pulse(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The magnitude of the beat histogram bin with the second-highest magnitude.
 
@@ -2287,7 +2449,10 @@ def strength_of_second_strongest_rhythmic_pulse(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2298,13 +2463,7 @@ def strength_of_second_strongest_rhythmic_pulse(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) < 2:
         return 0.0
 
@@ -2324,6 +2483,8 @@ def strength_of_second_strongest_rhythmic_pulse_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The magnitude of the tempo-standardized beat histogram bin with the second-highest magnitude.
 
@@ -2334,7 +2495,10 @@ def strength_of_second_strongest_rhythmic_pulse_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2345,13 +2509,7 @@ def strength_of_second_strongest_rhythmic_pulse_tempo_standardized(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) < 2:
         return 0.0
 
@@ -2371,6 +2529,8 @@ def strength_ratio_of_two_strongest_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """Ratio of the magnitude of the strongest to second-strongest rhythmic pulse.
 
@@ -2381,7 +2541,10 @@ def strength_ratio_of_two_strongest_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2390,8 +2553,8 @@ def strength_ratio_of_two_strongest_rhythmic_pulses(
     float
         Ratio of the magnitude of the strongest to second-strongest rhythmic pulse (0.0 if no durations)
     """
-    strongest_strength = strength_of_strongest_rhythmic_pulse(starts, ends, tempo, ppqn)
-    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse(starts, ends, tempo, ppqn)
+    strongest_strength = strength_of_strongest_rhythmic_pulse(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
+    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
 
     if second_strongest_strength == 0:
         return 0.0
@@ -2405,6 +2568,8 @@ def strength_ratio_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """Ratio of the magnitude of the strongest to second-strongest rhythmic pulse (120-BPM standardized histogram).
 
@@ -2415,7 +2580,10 @@ def strength_ratio_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2424,8 +2592,8 @@ def strength_ratio_of_two_strongest_rhythmic_pulses_tempo_standardized(
     float
         Ratio of the magnitude of the strongest to second-strongest rhythmic pulse (120-BPM standardized histogram) (0.0 if no durations)
     """
-    strongest_strength = strength_of_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn)
-    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn)
+    strongest_strength = strength_of_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
+    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
 
     if second_strongest_strength == 0:
         return 0.0
@@ -2439,6 +2607,8 @@ def combined_strength_of_two_strongest_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """Sum of the magnitudes of the two strongest rhythmic pulses.
 
@@ -2449,7 +2619,10 @@ def combined_strength_of_two_strongest_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2458,8 +2631,8 @@ def combined_strength_of_two_strongest_rhythmic_pulses(
     float
         Sum of the magnitudes of the two strongest rhythmic pulses (0.0 if no durations)
     """
-    strongest_strength = strength_of_strongest_rhythmic_pulse(starts, ends, tempo, ppqn)
-    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse(starts, ends, tempo, ppqn)
+    strongest_strength = strength_of_strongest_rhythmic_pulse(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
+    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
 
     return float(strongest_strength) + float(second_strongest_strength)
 
@@ -2471,6 +2644,8 @@ def combined_strength_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """Sum of the magnitudes of the two strongest rhythmic pulses using tempo-standardized histogram.
 
@@ -2481,7 +2656,10 @@ def combined_strength_of_two_strongest_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2490,8 +2668,8 @@ def combined_strength_of_two_strongest_rhythmic_pulses_tempo_standardized(
     float
         Sum of the magnitudes of the two strongest rhythmic pulses using tempo-standardized histogram (0.0 if no durations)
     """
-    strongest_strength = strength_of_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn)
-    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn)
+    strongest_strength = strength_of_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
+    second_strongest_strength = strength_of_second_strongest_rhythmic_pulse_tempo_standardized(starts, ends, tempo, ppqn, tempo_changes=tempo_changes)
 
     return float(strongest_strength) + float(second_strongest_strength)
 
@@ -2503,6 +2681,8 @@ def rhythmic_variability(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The standard deviation of the beat histogram bin magnitudes, excluding the first 40 bins.
 
@@ -2513,7 +2693,10 @@ def rhythmic_variability(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2524,13 +2707,7 @@ def rhythmic_variability(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) <= 40:
         return 0.0
 
@@ -2549,6 +2726,8 @@ def rhythmic_variability_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The standard deviation of the tempo-standardized beat histogram bin magnitudes, excluding the first 40 bins.
 
@@ -2559,7 +2738,10 @@ def rhythmic_variability_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2570,13 +2752,7 @@ def rhythmic_variability_tempo_standardized(
     """
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values or len(values) <= 40:
         return 0.0
 
@@ -2595,6 +2771,8 @@ def rhythmic_looseness(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The average width of beat histogram peaks. Width is defined as the distance between points at 30% of the peak height.
 
@@ -2605,7 +2783,10 @@ def rhythmic_looseness(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2617,17 +2798,11 @@ def rhythmic_looseness(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not table:
         return 0.0
 
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    values, _ = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    values, _ = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
@@ -2683,6 +2858,8 @@ def rhythmic_looseness_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The average width of beat histogram peaks using tempo-standardized histogram. Width is defined as the distance between points at 30% of the peak height.
 
@@ -2693,7 +2870,10 @@ def rhythmic_looseness_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2705,17 +2885,11 @@ def rhythmic_looseness_tempo_standardized(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    _, table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not table:
         return 0.0
 
-    seconds_per_tick = (60.0 / float(tempo)) / float(ppqn)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in starts)
-    end_ticks = tuple(to_ticks(e) for e in ends)
-    if not end_ticks:
-        return 0.0
-    _, values = _get_beat_histogram_values_from_ticks(start_ticks, end_ticks, float(tempo), int(ppqn))
+    _, values = _beat_histograms(starts, ends, tempo, ppqn, tempo_changes)
     if not values:
         return 0.0
 
@@ -2794,6 +2968,8 @@ def polyrhythms(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The fraction of strong beat-histogram peaks related to the strongest peak.
 
@@ -2807,7 +2983,10 @@ def polyrhythms(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2820,7 +2999,7 @@ def polyrhythms(
         return 0.0
 
     # Get thresholded peak table
-    table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not table:
         return 0.0
 
@@ -2859,6 +3038,8 @@ def polyrhythms_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The fraction of strong beat-histogram peaks related to the strongest peak using the tempo-standardized beat histogram.
 
@@ -2872,7 +3053,10 @@ def polyrhythms_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2884,7 +3068,7 @@ def polyrhythms_tempo_standardized(
     if not starts or not ends or len(starts) != len(ends):
         return 0.0
 
-    _, table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     if not table:
         return 0.0
 
@@ -2923,6 +3107,8 @@ def number_of_strong_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The count of BPM bins with strong rhythmic pulses (> 0.1 in the underlying beat histogram).
 
@@ -2933,7 +3119,10 @@ def number_of_strong_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2947,7 +3136,7 @@ def number_of_strong_rhythmic_pulses(
         return 0.0
 
     # Use cached beat histogram tables
-    table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(table), column_index=0)
 
 @jsymbolic
@@ -2958,6 +3147,8 @@ def number_of_strong_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The count of BPM bins with strong pulses (> 0.1 in the underlying standardized beat histogram).
 
@@ -2968,7 +3159,10 @@ def number_of_strong_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -2978,7 +3172,7 @@ def number_of_strong_rhythmic_pulses_tempo_standardized(
         Count of BPM bins 40-200 with a thresholded strong-pulse value (> 0.1 in the
         underlying standardized histogram), or 0.0 if no durations.
     """
-    _, std_table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, std_table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(std_table), column_index=0)
 
 @jsymbolic
@@ -2989,6 +3183,8 @@ def number_of_moderate_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The number of beat histogram peaks with normalized magnitudes over 0.01.
 
@@ -2999,7 +3195,10 @@ def number_of_moderate_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -3008,7 +3207,7 @@ def number_of_moderate_rhythmic_pulses(
     float
         Number of beat histogram peaks with normalized magnitudes over 0.01 (0.0 if no durations)
     """
-    table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(table), column_index=1)
 
 @jsymbolic
@@ -3019,6 +3218,8 @@ def number_of_moderate_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The number of tempo-standardized beat histogram peaks with normalized magnitudes over 0.01.
 
@@ -3029,7 +3230,10 @@ def number_of_moderate_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -3038,7 +3242,7 @@ def number_of_moderate_rhythmic_pulses_tempo_standardized(
     float
         Number of tempo-standardized beat histogram peaks with normalized magnitudes over 0.01 (0.0 if no durations)
     """
-    _, std_table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, std_table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(std_table), column_index=1)
 
 @jsymbolic
@@ -3049,6 +3253,8 @@ def number_of_relatively_strong_rhythmic_pulses(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The number of peaks at least 30% of the max magnitude.
 
@@ -3059,7 +3265,10 @@ def number_of_relatively_strong_rhythmic_pulses(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -3068,7 +3277,7 @@ def number_of_relatively_strong_rhythmic_pulses(
     float
         Number of peaks at least 30% of the max magnitude (0.0 if no durations)
     """
-    table, _ = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    table, _ = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(table), column_index=2)
 
 @jsymbolic
@@ -3079,6 +3288,8 @@ def number_of_relatively_strong_rhythmic_pulses_tempo_standardized(
     ends: list[float],
     tempo: float = 120.0,
     ppqn: int = 480,
+    *,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
 ) -> float:
     """The number of tempo-standardized peaks at least 30% of the max magnitude.
 
@@ -3089,7 +3300,10 @@ def number_of_relatively_strong_rhythmic_pulses_tempo_standardized(
     ends : list[float]
         Note end times (seconds)
     tempo : float, optional
-        Tempo in BPM (only used to convert seconds to quarter notes)
+        Tempo in BPM, used to convert seconds to quarter notes when
+        ``tempo_changes`` is not given
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map; quarter notes follow it (#36)
     ppqn : int, optional
         Pulses per quarter note (MIDI resolution), default 480
 
@@ -3098,7 +3312,7 @@ def number_of_relatively_strong_rhythmic_pulses_tempo_standardized(
     float
         Number of tempo-standardized peaks at least 30% of the max magnitude (0.0 if no durations)
     """
-    _, std_table = _compute_beat_histogram_tables(tuple(starts), tuple(ends), tempo, ppqn)
+    _, std_table = _compute_beat_histogram_tables(starts, ends, tempo, ppqn, tempo_changes)
     return _count_strong_pulses(list(std_table), column_index=2)
 
 @jsymbolic
@@ -3144,10 +3358,32 @@ def maximum_note_duration(starts: list[float], ends: list[float]) -> float:
     """
     return max([end - start for start, end in zip(starts, ends)])
 
+def _duration_ratios(
+    starts: list[float],
+    ends: list[float],
+    tempo: float = 120.0,
+    tempo_changes: Optional[list[tuple[float, float]]] = None,
+) -> list[float]:
+    """Steinbeck duration ratios, measured in quarter notes when the tempo changes.
+
+    With one tempo the ratio of two durations is the same in seconds and in
+    quarter notes, so seconds are used as before.
+    """
+    if len(tempo_segments(tempo, tempo_changes)) == 1:
+        return get_duration_ratios(starts, ends)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
+    return get_duration_ratios([0.0] * len(durations), durations)
+
+
+def _is_ratio(ratio: float, target: float) -> bool:
+    """Whether a duration ratio equals ``target``, up to rounding error."""
+    return math.isclose(ratio, target, rel_tol=1e-6)
+
+
 @fantastic
 @rhythm
 @timing
-def equal_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def equal_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The proportion of duration transitions that are equal in length.
 
 
@@ -3158,7 +3394,10 @@ def equal_duration_transitions(starts: list[float], ends: list[float], tempo: fl
     ends : list[float]
         List of note end times
     tempo : float, optional
-        Included for API consistency; not used in this calculation.
+        Tempo in BPM, used with ``tempo_changes`` to measure durations in
+        quarter notes when the tempo changes.
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map.
 
     Returns
     -------
@@ -3169,19 +3408,19 @@ def equal_duration_transitions(starts: list[float], ends: list[float], tempo: fl
     --------
     Steinbeck (1982)
     """
-    ratios = get_duration_ratios(starts, ends)
+    ratios = _duration_ratios(starts, ends, tempo, tempo_changes)
     if not ratios:
         return 0.0
 
     # Count ratios that equal 1.0 (equal durations)
-    equal_count = sum(1 for ratio in ratios if ratio == 1.0)
+    equal_count = sum(1 for ratio in ratios if _is_ratio(ratio, 1.0))
 
     return equal_count / len(ratios)
 
 @fantastic
 @rhythm
 @timing
-def half_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def half_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The proportion of duration transitions that are halved or doubled.
 
     Parameters
@@ -3191,7 +3430,10 @@ def half_duration_transitions(starts: list[float], ends: list[float], tempo: flo
     ends : list[float]
         List of note end times
     tempo : float, optional
-        Included for API consistency; not used in this calculation.
+        Tempo in BPM, used with ``tempo_changes`` to measure durations in
+        quarter notes when the tempo changes.
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map.
 
     Returns
     -------
@@ -3202,20 +3444,20 @@ def half_duration_transitions(starts: list[float], ends: list[float], tempo: flo
     --------
     Steinbeck (1982)
     """
-    ratios = get_duration_ratios(starts, ends)
+    ratios = _duration_ratios(starts, ends, tempo, tempo_changes)
     if not ratios:
         return 0.0
 
-    # Count ratios that equal 0.5 or round to 2
-    half_count = sum(1 for ratio in ratios if ratio == 0.5)
-    double_count = sum(1 for ratio in ratios if round(ratio) == 2)
-
-    return (half_count + double_count) / len(ratios)
+    # A note half or twice as long as the one before. FANTASTIC also counts
+    # any ratio that rounds to 2 (1.5, a dotted note and its plain value,
+    # included); that is reproduced only under fantastic_parity.
+    count = sum(1 for ratio in ratios if _is_ratio(ratio, 0.5) or _is_ratio(ratio, 2.0))
+    return count / len(ratios)
 
 @fantastic
 @rhythm
 @timing
-def dotted_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def dotted_duration_transitions(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The proportion of duration transitions that are dotted.
 
     Parameters
@@ -3225,7 +3467,10 @@ def dotted_duration_transitions(starts: list[float], ends: list[float], tempo: f
     ends : list[float]
         List of note end times
     tempo : float, optional
-        Included for API consistency; not used in this calculation.
+        Tempo in BPM, used with ``tempo_changes`` to measure durations in
+        quarter notes when the tempo changes.
+    tempo_changes : list[tuple[float, float]], optional
+        ``(time_in_seconds, bpm)`` tempo map.
 
     Returns
     -------
@@ -3236,15 +3481,16 @@ def dotted_duration_transitions(starts: list[float], ends: list[float], tempo: f
     --------
     Steinbeck (1982)
     """
-    ratios = get_duration_ratios(starts, ends)
+    ratios = _duration_ratios(starts, ends, tempo, tempo_changes)
     if not ratios:
         return 0.0
 
-    # Count ratios that equal 1/3 or round to 3
-    one_third_count = sum(1 for ratio in ratios if abs(ratio - (1/3)) < 1e-10)
-    triple_count = sum(1 for ratio in ratios if round(ratio) == 3)
-
-    return (one_third_count + triple_count) / len(ratios)
+    # A note a third or three times as long as the one before (a dotted
+    # note and the note that completes it). FANTASTIC counts any ratio that
+    # rounds to 3 and, after rounding to 2 decimals, never 1/3; that is
+    # reproduced only under fantastic_parity.
+    count = sum(1 for ratio in ratios if _is_ratio(ratio, 1 / 3) or _is_ratio(ratio, 3.0))
+    return count / len(ratios)
 
 @jsymbolic
 @rhythm
@@ -3282,7 +3528,7 @@ short_note_fraction = amount_of_staccato
 @midi_toolbox
 @rhythm
 @timing
-def npvi(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
+def npvi(starts: list[float], ends: list[float], tempo: float = 120.0, *, tempo_changes: Optional[list[tuple[float, float]]] = None) -> float:
     """The normalized Pairwise Variability Index (nPVI) of note durations in quarter notes.
     The nPVI measures the durational variability of events, originally developed for
     language research to distinguish stress-timed vs. syllable-timed languages.
@@ -3305,7 +3551,7 @@ def npvi(starts: list[float], ends: list[float], tempo: float = 120.0) -> float:
     --------
     Patel & Daniele (2003)
     """
-    durations = _get_durations(starts, ends, tempo)
+    durations = _get_durations(starts, ends, tempo, tempo_changes)
     if len(durations) < 2:
         return 0.0
 
@@ -3401,33 +3647,23 @@ def onset_autocorr_peak(
         return 0.0
     return float(max(autocorr_values[1:]))
 
-def _is_beat_histogram_function(func) -> bool:
-    """Check if a function uses beat histogram computations."""
-    import inspect
-    try:
-        source = inspect.getsource(func)
-        return '_get_beat_histogram_values_from_ticks' in source or 'create_beat_histogram' in source
-    except:
-        return False
-
 def _precompute_beat_histogram_data(melody: Melody) -> tuple:
-    """Pre-compute beat histogram data for reuse across multiple functions.
+    """Beat histogram data for a melody, following its tempo map.
 
     Returns
     -------
     tuple
-        (normal_values, standardized_values, start_ticks, end_ticks, tempo, ppqn)
+        (normal_values, standardized_values, start_ticks, end_ticks, tempo, ppqn),
+        where ``tempo`` is the tempo that maps ticks to BPM bins.
     """
-    seconds_per_tick = (60.0 / float(melody.tempo)) / float(480)
-    to_ticks = lambda t: int(round(float(t) / seconds_per_tick))
-    start_ticks = tuple(to_ticks(s) for s in melody.starts)
-    end_ticks = tuple(to_ticks(e) for e in melody.ends)
-
+    ppqn = 480
+    start_ticks, end_ticks, histogram_tempo = _beat_ticks(
+        melody.starts, melody.ends, melody.tempo, ppqn, melody.tempo_changes
+    )
     if not end_ticks:
-        return tuple(), tuple(), start_ticks, end_ticks, melody.tempo, 480
+        return tuple(), tuple(), start_ticks, end_ticks, histogram_tempo, ppqn
 
     normal_values, standardized_values = _get_beat_histogram_values_from_ticks(
-        start_ticks, end_ticks, float(melody.tempo), 480
+        start_ticks, end_ticks, histogram_tempo, ppqn
     )
-
-    return normal_values, standardized_values, start_ticks, end_ticks, melody.tempo, 480
+    return normal_values, standardized_values, start_ticks, end_ticks, histogram_tempo, ppqn

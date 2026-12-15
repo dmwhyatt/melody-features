@@ -92,7 +92,9 @@ def _ivdist1_vector(
 def _ivdirdist1_from_vector(ivd: np.ndarray) -> dict[int, float]:
     """Directional interval bias from `ivdist1` (MIDI Toolbox `ivdirdist1.m`).
 
-    Reference CSV export (`mtbVecToJson`) only serializes strictly positive values.
+    Each interval size that occurs maps to ``(up - down) / (up + down)`` in
+    [-1, 1]: 1 when it only ascends, -1 when it only descends, 0 when balanced.
+    Sizes that do not occur are omitted (#20).
     """
     result: dict[int, float] = {}
     for interval_size in range(1, 13):
@@ -100,9 +102,7 @@ def _ivdirdist1_from_vector(ivd: np.ndarray) -> dict[int, float]:
         downward = ivd[12 - interval_size]
         total = upward + downward
         if total > 0.0:
-            bias = float((upward - downward) / total)
-            if bias > 0.0:
-                result[interval_size] = bias
+            result[interval_size] = float((upward - downward) / total)
     return result
 
 
@@ -330,6 +330,9 @@ def ivdirdist1(
     """Directional interval bias for each interval size (1-12 semitones).
 
     Derived from duration-accent-weighted `ivdist1` (MIDI Toolbox `ivdirdist1.m`).
+    Each size that occurs maps to ``(up - down) / (up + down)``: 1 when it only
+    ascends, -1 when it only descends and 0 when balanced. Sizes that do not
+    occur are omitted.
     """
     del tempo
     if not pitches or not starts or not ends or len(pitches) < 2:

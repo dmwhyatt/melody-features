@@ -8,7 +8,7 @@ import pandas as pd
 
 from .feature_metadata import get_feature_metadata
 
-ID_VARS = ["melody_num", "melody_id"]
+ID_VARS = ["melody_num", "melody_id", "status"]
 _METADATA_VALUE_COLUMNS = ["family", "source", "domain", "type", "description", "notes", "references"]
 
 
@@ -54,7 +54,8 @@ def to_long_format(
     Returns
     -------
     pd.DataFrame
-        Columns: `melody_num`, `melody_id`, `feature_name`, `value`, and
+        Columns: `melody_num`, `melody_id` (and `status`, when `df` has
+        it), `feature_name`, `value`, and
         (when `join_metadata=True`) `family`, `source`, `domain`, `type`,
         `description`, `notes`, `references`.
     """
@@ -79,6 +80,9 @@ def to_long_format(
     meta_cols = ["feature_name"] + [c for c in _METADATA_VALUE_COLUMNS if c in meta.columns]
     long_df = long_df.merge(meta[meta_cols], on="feature_name", how="left")
 
+    if "family" not in long_df.columns:
+        # Custom metadata need not supply a family (#29).
+        long_df["family"] = pd.NA
     unmatched = long_df["family"].isna()
     if unmatched.any():
         long_df.loc[unmatched, "family"] = long_df.loc[unmatched, "feature_name"].map(_fallback_family)

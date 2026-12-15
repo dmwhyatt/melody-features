@@ -52,7 +52,8 @@ class TestNgramProcessing:
 
             ngrams = process_melody_ngrams((melody, (1, 3)))
 
-            assert isinstance(ngrams, set), "Should return set of n-grams"
+            assert isinstance(ngrams, dict), "Should return n-gram counts"
+            assert all(count > 0 for count in ngrams.values())
             assert len(ngrams) > 0, "Should find some n-grams"
 
             unigrams = [ng for ng in ngrams if len(ng) == 1]
@@ -96,7 +97,7 @@ class TestNgramProcessing:
             assert "n_range" in corpus_stats, "Should have n-gram range"
 
             assert corpus_stats["corpus_size"] == 2, "Should have 2 melodies"
-            assert corpus_stats["n_range"] == (1, 2), "Should have correct n-gram range"
+            assert corpus_stats["n_range"] == [1, 2], "Should have correct n-gram range"
 
             doc_freqs = corpus_stats["document_frequencies"]
             assert isinstance(doc_freqs, dict), "Document frequencies should be dict"
@@ -369,7 +370,9 @@ class TestMidiToCorpusStatsWorkflow:
                 create_test_midi_file(pitches, starts, ends, filepath=midi_path)
 
             stats_file = os.path.join(temp_dir, "test_corpus_stats")
-            make_corpus_stats(corpus_dir, stats_file)
+            # These one-second IOIs are two quarters at the MIDI helper's
+            # 120 BPM. Keep them within phrases with an explicit threshold.
+            make_corpus_stats(corpus_dir, stats_file, phrase_gap=2.5)
 
             stats = load_corpus_stats(stats_file)
 
@@ -387,3 +390,59 @@ class TestMidiToCorpusStatsWorkflow:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_corpus_fingerprint_through_a_linked_directory(tmp_path):
+    """On macOS the temporary directory is reached through a link (/var -> /private/var)."""
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    real = tmp_path / "real"
+    real.mkdir()
+    fixture = next((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))
+    shutil.copy(fixture, real / "a.mid")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert corpus_fingerprint(link) == corpus_fingerprint(real)
+
+
+def test_corpus_of_linked_files_kept_elsewhere(tmp_path):
+    """Files linked into the corpus folder from elsewhere are fingerprinted by their name in it."""
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    store = tmp_path / "store"
+    store.mkdir()
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    fixtures = sorted((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))[:2]
+    for fixture in fixtures:
+        shutil.copy(fixture, store / fixture.name)
+        shutil.copy(fixture, plain / fixture.name)
+        (corpus / fixture.name).symlink_to(store / fixture.name)
+    assert corpus_fingerprint(corpus) == corpus_fingerprint(plain)
+
+
+def test_corpus_fingerprint_survives_an_unreadable_file(tmp_path, monkeypatch):
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    fixture = next((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))
+    shutil.copy(fixture, tmp_path / "a.mid")
+    shutil.copy(fixture, tmp_path / "b.mid")
+    readable = corpus_fingerprint(tmp_path)
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(self):
+        if self.name == "b.mid":
+            raise PermissionError(self)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    unreadable = corpus_fingerprint(tmp_path)
+    assert unreadable != readable

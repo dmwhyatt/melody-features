@@ -1,6 +1,5 @@
 """Melody-only lexical diversity feature definitions."""
 
-import warnings
 from typing import Dict
 
 from ..feature_decorators import both, fantastic, lexical_diversity
@@ -20,87 +19,60 @@ __all__ = [
 @fantastic
 @both
 @lexical_diversity
-def get_mtype_features(melody: Melody, phrase_gap: float, max_ngram_order: int) -> dict:
-    """Various n-gram statistics for the melody.
+def get_mtype_features(
+    melody: Melody,
+    phrase_gap: float,
+    max_ngram_order: int,
+    fantastic_parity: bool = False,
+) -> dict:
+    """FANTASTIC m-type statistics for the melody.
+
+    M-types are counted within phrases for orders 1 to ``max_ngram_order``.
+    Each statistic is computed for every order separately and then averaged
+    (see :func:`melody_features.ngram_counter.lexical_statistics`).
 
     Parameters
     ----------
     melody : Melody
         The melody to analyze as a Melody object
+    phrase_gap : float
+        Inter-onset gap, in quarter notes, that starts a new phrase
+    max_ngram_order : int
+        Longest m-type n-gram counted
+    fantastic_parity : bool
+        Reproduce the FANTASTIC R code, quirks included
 
     Returns
     -------
     dict
-        Dictionary containing complexity measures averaged across n-gram lengths
+        ``yules_k``, ``simpsons_d``, ``sichels_s``, ``honores_h``,
+        ``mean_entropy`` and ``mean_productivity``; NaN when the melody has
+        no m-types
     """
-    # Initialize tokenizer and get M-type tokens
-    tokenizer = FantasticTokenizer()
-
-    # Segment the melody first, using quarters as the time unit
-    segments = tokenizer.segment_melody(melody, phrase_gap=phrase_gap, units="quarters")
-
-    # Get tokens for each segment
-    all_tokens = []
-    for segment in segments:
-        segment_tokens = tokenizer.tokenize_melody(
-            segment.pitches, segment.starts, segment.ends
+    tokenizer = FantasticTokenizer(parity=fantastic_parity)
+    counter = NGramCounter(parity=fantastic_parity)
+    counter.count_sequences(
+        tokenizer.tokenize_phrases(melody, phrase_gap), max_order=max_ngram_order
+    )
+    stats = counter.order_statistics()
+    return {
+        name: stats[name]
+        for name in (
+            "yules_k",
+            "simpsons_d",
+            "sichels_s",
+            "honores_h",
+            "mean_entropy",
+            "mean_productivity",
         )
-        all_tokens.extend(segment_tokens)
+    }
 
-    # Create a fresh counter for this melody
-    ngram_counter = NGramCounter()
-    ngram_counter.ngram_counts = {}  # Explicitly reset the counter
-
-    ngram_counter.count_ngrams(all_tokens, max_order=max_ngram_order)
-
-    # Calculate complexity measures for each n-gram length
-    mtype_features = {}
-
-    # Initialize all features to NaN
-    mtype_features["yules_k"] = float("nan")
-    mtype_features["simpsons_d"] = float("nan")
-    mtype_features["sichels_s"] = float("nan")
-    mtype_features["honores_h"] = float("nan")
-    mtype_features["mean_entropy"] = float("nan")
-    mtype_features["mean_productivity"] = float("nan")
-
-    # Try to calculate each feature individually
-    if ngram_counter.ngram_counts:
-        try:
-            mtype_features["yules_k"] = ngram_counter.yules_k
-        except Exception as e:
-            warnings.warn(f"Error calculating Yule's K: {str(e)}")
-        try:
-            mtype_features["simpsons_d"] = ngram_counter.simpsons_d
-        except Exception as e:
-            warnings.warn(f"Error calculating Simpson's D: {str(e)}")
-
-        try:
-            mtype_features["sichels_s"] = ngram_counter.sichels_s
-        except Exception as e:
-            warnings.warn(f"Error calculating Sichel's S: {str(e)}")
-
-        try:
-            mtype_features["honores_h"] = ngram_counter.honores_h
-        except Exception as e:
-            warnings.warn(f"Error calculating Honoré's H: {str(e)}")
-
-        try:
-            mtype_features["mean_entropy"] = ngram_counter.mean_entropy
-        except Exception as e:
-            warnings.warn(f"Error calculating mean entropy: {str(e)}")
-
-        try:
-            mtype_features["mean_productivity"] = ngram_counter.mean_productivity
-        except Exception as e:
-            warnings.warn(f"Error calculating mean productivity: {str(e)}")
-
-    return mtype_features
 
 def get_lexical_diversity_features(
     melody: Melody,
     phrase_gap: float = 1.5,
     max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    fantastic_parity: bool = False,
 ) -> Dict:
     """Collect lexical-diversity (m-type) features for a melody.
 
@@ -108,5 +80,8 @@ def get_lexical_diversity_features(
     computed in :func:`get_corpus_features` instead.
     """
     return get_mtype_features(
-        melody, phrase_gap=phrase_gap, max_ngram_order=max_ngram_order
+        melody,
+        phrase_gap=phrase_gap,
+        max_ngram_order=max_ngram_order,
+        fantastic_parity=fantastic_parity,
     )

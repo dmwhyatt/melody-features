@@ -170,6 +170,15 @@ from .feature_definitions.corpus import (
     mean_global_local_weight,
     std_global_local_weight,
     mean_global_weight,
+    df_mean_entropy,
+    df_mean_productivity,
+    df_simpsons_d,
+    df_yules_k,
+    df_sichels_s,
+    df_honores_h,
+    tfidf_mean_entropy,
+    tfidf_yules_k,
+    tfidf_simpsons_d,
     std_global_weight,
     get_corpus_features,
 )
@@ -403,15 +412,25 @@ from .pipeline.config import (
     _setup_default_config,
     _validate_config,
 )
-from .pipeline.loading import FeatureInput, _load_melody_data
+from .pipeline.loading import (
+    _load_all_records,
+    STATUS_EXTRACTION_FAILED,
+    STATUS_OK,
+    FeatureInput,
+    _load_melody_data,
+    _load_melody_records,
+)
 from .pipeline.output import (
     _get_category_display_name,
     log_timing_statistics,
     rename_feature_columns,
 )
 from .pipeline.processing import (
-    _process_melodies_parallel,
-    _setup_parallel_processing,
+    _build_feature_row,
+    _build_headers,
+    _melody_args,
+    _process_melodies,
+    _resolve_n_jobs,
     process_melody,
 )
 from .pipeline.timing import TIMING_STAT_CATEGORIES, _init_timing_stats
@@ -434,13 +453,14 @@ from pathlib import Path
 import glob
 import logging
 import time
-from random import choices
 from typing import Dict, List, Optional, Tuple, Union, Literal, Any
 
 import mido
 import numpy as np
 import pandas as pd
 import scipy
+import scipy.special
+import scipy.stats
 from functools import lru_cache
 from natsort import natsorted
 from tqdm import tqdm
@@ -457,7 +477,7 @@ from melody_features.algorithms import (
     repeated_notes_proportion,
     stepwise_motion_proportion,
 )
-from melody_features.corpus import load_corpus_stats, make_corpus_stats
+from melody_features.corpus import load_corpus_stats, make_corpus_stats, validate_corpus_stats
 from melody_features.utils.distributional import (
     distribution_proportions,
     histogram_bins,
@@ -628,85 +648,81 @@ def get_pitch_class_features(melody: Melody) -> Dict:
 # since this feature set is the result of a systematic review of toolboxes, we can't return it right now
 # but it's here and it works
 @novel
-def temperley_likelihood(pitches: list[int]) -> float:
+def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
     """
-    The likelihood of a melody using Bayesian reasoning,
-    according to David Temperley's model
+    The likelihood of a melody under David Temperley's Bayesian pitch model
     (http://davidtemperley.com/wp-content/uploads/2015/11/temperley-cs08.pdf).
+
+    Each note after the first is scored by a range profile centred on the
+    melody's central pitch, a proximity profile centred on the previous note
+    and a major or minor key profile. The central pitch is integrated out
+    over its prior rather than sampled, so the result is deterministic, and
+    probabilities are combined in log space, so long melodies do not
+    underflow to 0 (#38).
 
     Parameters
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    log : bool, optional
+        If True, return the natural-log likelihood, which stays usable for
+        long melodies. If False (default), return the probability itself,
+        which underflows to 0.0 for long melodies.
 
     Returns
     -------
     float
-        Likelihood of the melody using Bayesian reasoning
+        Probability of the melody, or its natural log with ``log=True``.
+        Melodies with fewer than two notes give 1.0 (0.0 with ``log=True``):
+        no note is predicted. Before 1.4.0 the result came from one random
+        draw of the central pitch.
+
+    Raises
+    ------
+    ValueError
+        If a pitch is not a whole MIDI note number from 0 to 127.
     """
-    # represent all possible notes as int
-    notes_ints = np.arange(0, 120, 1)
+    for pitch in pitches:
+        if not (float(pitch).is_integer() and 0 <= pitch <= 127):
+            raise ValueError(f"Pitches must be MIDI note numbers 0-127, got {pitch}")
+    if len(pitches) < 2:
+        return 0.0 if log else 1.0
 
-    # Calculate central pitch profile
-    central_pitch_profile = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
-    central_pitch = choices(notes_ints, central_pitch_profile)
-    range_profile = scipy.stats.norm.pdf(
-        notes_ints, loc=central_pitch, scale=np.sqrt(23.0)
+    # Every MIDI pitch, so any note can be looked up and the profiles are
+    # normalised over the whole MIDI range.
+    notes_ints = np.arange(0, 128, 1)
+    key_profile = np.array(
+        [0.184, 0.001, 0.155, 0.003, 0.191, 0.109, 0.005, 0.214, 0.001, 0.078, 0.004, 0.055]
+        if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]
+        else [0.192, 0.005, 0.149, 0.179, 0.002, 0.144, 0.002, 0.201, 0.038, 0.012, 0.053, 0.022]
     )
+    key_profile = np.resize(key_profile, len(notes_ints))  # repeat by pitch class
 
-    # Get key probabilities
-    rpk_major = [
-        0.184,
-        0.001,
-        0.155,
-        0.003,
-        0.191,
-        0.109,
-        0.005,
-        0.214,
-        0.001,
-        0.078,
-        0.004,
-        0.055,
-    ] * 10
-    rpk_minor = [
-        0.192,
-        0.005,
-        0.149,
-        0.179,
-        0.002,
-        0.144,
-        0.002,
-        0.201,
-        0.038,
-        0.012,
-        0.053,
-        0.022,
-    ] * 10
+    central_prior = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
+    central_prior = central_prior / central_prior.sum()
+    keep = central_prior > 0
+    centrals = notes_ints[keep]
 
-    # Calculate total probability
-    total_prob = 1.0
-    for i in range(1, len(pitches)):
-        # Calculate proximity profile centered on previous note
-        prox_profile = scipy.stats.norm.pdf(
-            notes_ints, loc=pitches[i - 1], scale=np.sqrt(10)
-        )
-        rp = range_profile * prox_profile
+    # range_profiles[c, x]: range profile for central pitch c at pitch x.
+    range_profiles = scipy.stats.norm.pdf(
+        notes_ints[None, :], loc=centrals[:, None], scale=np.sqrt(23.0)
+    )
+    previous = np.asarray(pitches[:-1], dtype=float)
+    current = np.asarray(pitches[1:], dtype=int)
+    # prox_key[i, x]: proximity to note i times the key profile, at pitch x.
+    prox_key = scipy.stats.norm.pdf(
+        notes_ints[None, :], loc=previous[:, None], scale=np.sqrt(10)
+    ) * key_profile[None, :]
 
-        # Apply key profile based on major/minor
-        if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]:
-            rpk = rp * rpk_major
-        else:
-            rpk = rp * rpk_minor
-
-        # Normalize probabilities
-        rpk_normed = rpk / np.sum(rpk)
-
-        # Get probability of current note
-        note_prob = rpk_normed[pitches[i]]
-        total_prob *= note_prob
-
-    return total_prob
+    # log P(note i+1 | central c) = log(range * prox * key at the note) - log(normaliser)
+    numerators = range_profiles[:, current] * prox_key[np.arange(len(current)), current][None, :]
+    normalisers = range_profiles @ prox_key.T
+    with np.errstate(divide="ignore"):
+        log_given_central = np.log(numerators).sum(axis=1) - np.log(normalisers).sum(axis=1)
+    log_likelihood = float(
+        scipy.special.logsumexp(log_given_central + np.log(central_prior[keep]))
+    )
+    return log_likelihood if log else float(np.exp(log_likelihood))
 
 def get_complexity_features(
     melody: Melody, phrase_gap: float = 1.5, max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER
@@ -836,6 +852,7 @@ def get_fantastic_features(
     corpus_stats: Optional[dict] = None,
     phrase_gap: float = 1.5,
     max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    fantastic_parity: bool = False,
 ) -> Dict:
     """Get all FANTASTIC features for a melody.
 
@@ -849,6 +866,10 @@ def get_fantastic_features(
         Gap threshold for phrase segmentation (default: 1.5)
     max_ngram_order : int, optional
         Maximum inclusive n-gram length (default: 5)
+    fantastic_parity : bool, optional
+        Reproduce the FANTASTIC 1.0 R code, bugs included; some values then
+        do not mean what their names say (see "Reproducing the FANTASTIC R
+        code" in the usage guide) (default: False)
 
     Returns
     -------
@@ -860,7 +881,8 @@ def get_fantastic_features(
         "fantastic",
         corpus_stats=corpus_stats,
         phrase_gap=phrase_gap,
-        max_ngram_order=max_ngram_order
+        max_ngram_order=max_ngram_order,
+        fantastic_parity=fantastic_parity,
     )
 
 def get_jsymbolic_features(melody: Melody) -> Dict:
@@ -959,6 +981,7 @@ def _compute_features_by_source(
     corpus_stats: Optional[dict] = None,
     phrase_gap: float = 1.5,
     max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    fantastic_parity: bool = False,
 ) -> Dict:
     """Compute all features for a melody that are decorated with a specific source.
 
@@ -982,6 +1005,15 @@ def _compute_features_by_source(
     """
     import inspect
 
+    # Fail before the per-feature exception handler can hide an incompatible corpus.
+    if source == "fantastic" and corpus_stats is not None:
+        validate_corpus_stats(
+            corpus_stats,
+            phrase_gap=phrase_gap,
+            max_ngram_order=max_ngram_order,
+            parity=fantastic_parity,
+        )
+
     source_features = _get_features_by_source(source)
     computed_features = {}
 
@@ -993,6 +1025,7 @@ def _compute_features_by_source(
                 corpus_stats=corpus_stats,
                 phrase_gap=phrase_gap,
                 max_ngram_order=max_ngram_order,
+                fantastic_parity=fantastic_parity,
             )
 
             if hasattr(result, '__dict__') and not isinstance(result, (str, int, float, list, dict)):
@@ -1005,7 +1038,49 @@ def _compute_features_by_source(
             logger.warning(f"Could not compute {name}: {e}")
             continue
 
+    if source == "fantastic" and fantastic_parity:
+        from melody_features.algorithms.fantastic import (
+            apply_fantastic_summary,
+            fantastic_melody_summary,
+        )
+
+        summary = fantastic_melody_summary(melody, phrase_gap=phrase_gap)
+        apply_fantastic_summary(computed_features, summary)
+        _apply_contour_summary(computed_features, summary)
+
     return computed_features
+
+
+# Contour features are returned under the name of the function that computes
+# them, as one value or a tuple; these are the summary names in tuple order.
+_CONTOUR_SUMMARY_ENTRIES = {
+    "get_huron_contour_features": "huron_contour",
+    "get_polynomial_contour_features": "polynomial_contour_coefficients",
+    "get_interpolation_contour_features": (
+        "interpolation_contour_global_direction",
+        "interpolation_contour_mean_gradient",
+        "interpolation_contour_gradient_std",
+        "interpolation_contour_direction_changes",
+        "interpolation_contour_class_label",
+    ),
+    "get_step_contour_features": (
+        "step_contour_global_variation",
+        "step_contour_global_direction",
+        "step_contour_local_variation",
+    ),
+}
+
+
+def _apply_contour_summary(features: dict, summary: dict) -> None:
+    """Put phrase-summary contour values into the function-named entries, in place."""
+    for entry, names in _CONTOUR_SUMMARY_ENTRIES.items():
+        if entry not in features:
+            continue
+        if isinstance(names, str):
+            if names in summary:
+                features[entry] = summary[names]
+        elif all(name in summary for name in names):
+            features[entry] = tuple(summary[name] for name in names)
 
 def get_all_features(
     input: FeatureInput,
@@ -1014,6 +1089,13 @@ def get_all_features(
     skip_idyom: bool = False,
     long_format: bool = False,
     join_metadata: bool = True,
+    *,
+    n_jobs: Optional[int] = None,
+    nan_for_undefined: bool = False,
+    one_row_per_input: bool = False,
+    return_empty_dataframe: bool = False,
+    scalars_only: bool = False,
+    fantastic_parity: bool = False,
 ) -> Optional["pd.DataFrame"]:
     """Calculate a multitude of features from across the computational melody analysis field.
     This function returns a pandas DataFrame with a row for every melody in the supplied input.
@@ -1058,6 +1140,46 @@ def get_all_features(
         the long DataFrame by `feature_name`, so features can be filtered or
         grouped by source/family without a separate join step. See
         :func:`melody_features.get_feature_metadata` (default: True)
+    n_jobs : int, optional
+        Number of worker processes. None or -1 (the default) uses one per
+        CPU core, -2 all cores but one, and so on. With 1, or with a single
+        melody, no worker pool is started.
+    nan_for_undefined : bool
+        If True, a feature that has no value for a melody (it raised, or
+        returned nothing) is NaN. If False (the 1.3.4 behaviour, and the
+        default until 2.0.0), a missing value is 0.0 and a feature that
+        raised is None (default: False)
+    one_row_per_input : bool
+        If True, the output has one row per input, in the caller's order for
+        a list (a directory is naturally sorted), with a `status` column:
+        ``"ok"``, ``"skipped_polyphonic"``, ``"skipped_not_midi"``,
+        ``"load_failed"`` or ``"extraction_failed"``. Rows that are not
+        ``"ok"`` have NaN features. `melody_num` is then the input's
+        position. If False (the 1.3.4 behaviour, and the default until
+        2.0.0), a list of paths is naturally sorted and inputs that are
+        skipped or fail have no row (default: False)
+    return_empty_dataframe : bool
+        If True, return an empty DataFrame when no melody can be analysed.
+        If False (the 1.3.4 behaviour, and the default until 2.0.0), return
+        None when no input loads (default: False)
+    scalars_only : bool
+        If True, leave out columns holding dicts, lists or arrays (such as
+        histograms), keeping numbers and strings, so the table can be saved
+        to CSV and read back unchanged (default: False)
+    fantastic_parity : bool
+        If True, FANTASTIC features reproduce the FANTASTIC 1.0 R code,
+        bugs included, for comparison with published FANTASTIC results:
+        phrases of 3 to 23 notes only, sounding durations for m-types,
+        summary features averaged over phrases, and the R formulas for the
+        m-type statistics. Several values then do not mean what their names
+        say: ``modal_interval`` and ``modal_duration`` are positions in a
+        sorted table, not an interval or a duration; the duration-transition
+        features misclassify some ratios; key correlations weight notes by
+        pitch number; Simpson's D, Yule's K and Honoré's H use the R code's
+        formulas. See "Reproducing the FANTASTIC R code" in the usage guide
+        for the full list. Corpus statistics are cached separately for this
+        setting. If False (the default), FANTASTIC features follow the
+        published definitions and none of this applies (default: False)
 
     Returns
     -------
@@ -1065,8 +1187,15 @@ def get_all_features(
         A pandas DataFrame with a row for every melody in the input, containing all extracted features.
         You can save this to CSV using df.to_csv('filename.csv') if needed.
         If `long_format=True`, one row per melody/feature combination instead.
-        Returns ``None`` if no valid melodies are loaded. If melodies load but
-        no features are extracted, an empty DataFrame is returned.
+        Returns ``None`` if no valid melodies are loaded (an empty DataFrame
+        with `return_empty_dataframe=True`). If melodies load but no features
+        are extracted, an empty DataFrame is returned.
+
+    Notes
+    -----
+    Every melody is given a `melody_num` when the input is read. Features,
+    IDyOM scores and output rows are joined by that number, so a score cannot
+    be attached to the wrong melody when inputs are reordered or skipped.
 
     """
     suppress_common_melody_warnings()
@@ -1079,6 +1208,8 @@ def get_all_features(
 
     config = _setup_default_config(config)
     _validate_config(config)
+    # Check n_jobs before loading and IDyOM, which can take minutes.
+    _resolve_n_jobs(n_jobs, 1)
 
     logger.info("Starting feature extraction job...")
 
@@ -1105,15 +1236,25 @@ def get_all_features(
     corpus_cache_dir = Path(tempfile.gettempdir()) / "melody_features" / "corpus_stats"
     corpus_cache_dir.mkdir(parents=True, exist_ok=True)
     temp_output_file = str(corpus_cache_dir / "temp_corpus_stats.csv")
-    corpus_stats = _setup_corpus_statistics(config, temp_output_file)
+    corpus_stats = _setup_corpus_statistics(
+        config, temp_output_file, parity=fantastic_parity
+    )
 
-    melody_data_list = _load_melody_data(input)
+    records = _load_all_records(input, keep_input_order=one_row_per_input)
+    melody_data_list = [r.data for r in records if r.status == STATUS_OK]
 
-    if not melody_data_list:
+    if not melody_data_list and not (one_row_per_input and records):
         logger.warning("No valid monophonic melodies found to process.")
+        if return_empty_dataframe:
+            return pd.DataFrame()
+        _warn_future_default(
+            "get_all_features returns None when no melody can be analysed",
+            "return an empty DataFrame",
+            "return_empty_dataframe=True",
+        )
         return None
 
-    if skip_idyom:
+    if skip_idyom or not melody_data_list:
         logger.info("Skipping IDyOM analysis...")
         idyom_results_dict = {}
     else:
@@ -1123,7 +1264,7 @@ def get_all_features(
 
         for attempt in range(max_retries):
             try:
-                idyom_results_dict = _run_idyom_analysis(input, config)
+                idyom_results_dict = _run_idyom_analysis(input, config, melody_data_list)
                 break
             except Exception as e:
                 if "database is locked" in str(e).lower() or "sqlite" in str(e).lower():
@@ -1139,38 +1280,85 @@ def get_all_features(
 
     start_time = time.time()
 
-    headers, melody_args, timing_stats = _setup_parallel_processing(
-        melody_data_list, corpus_stats, idyom_results_dict, config
+    results, errors = _process_melodies(
+        [
+            (m["melody_num"], _melody_args(
+                m, corpus_stats, config, fantastic_parity, nan_for_undefined
+            ))
+            for m in melody_data_list
+        ],
+        n_jobs=n_jobs,
     )
 
-    all_features = _process_melodies_parallel(
-        melody_args,
-        headers,
-        melody_data_list,
-        idyom_results_dict,
-        timing_stats,
-    )
+    _warn_future_rows(input, records, one_row_per_input, n_failed=len(errors))
 
-    if not all_features:
+    timing_stats = _init_timing_stats()
+    for _, _, timings in results.values():
+        for category, duration in timings.items():
+            timing_stats[category].append(duration)
+
+    if not results and not one_row_per_input:
         logger.warning("No features were successfully extracted from any melodies")
         return pd.DataFrame()
 
-    # Create DataFrame from results
+    headers = _build_headers(
+        (results[num][1] for num in sorted(results)), idyom_results_dict
+    )
+    fill = float("nan") if nan_for_undefined else 0.0
+    nan = float("nan")
+    rows = []
+    statuses = []
+    n_undefined = 0
+    for record in records:
+        if record.melody_num is None:
+            continue
+        status = record.status
+        if record.melody_num in results:
+            _, melody_features, _ = results[record.melody_num]
+            row = _build_feature_row(
+                record.melody_num, record.melody_id, melody_features, headers,
+                idyom_results_dict, fill=_MISSING,
+            )
+            for i, value in enumerate(row[2:], 2):
+                if value is _MISSING:
+                    n_undefined += 1
+                    row[i] = fill
+                elif value is None:
+                    n_undefined += 1
+                    if nan_for_undefined:
+                        row[i] = nan
+        elif one_row_per_input:
+            if status == STATUS_OK:
+                status = STATUS_EXTRACTION_FAILED
+            row = [record.melody_num, record.melody_id] + [nan] * (len(headers) - 2)
+        else:
+            continue
+        rows.append(row)
+        statuses.append(status)
 
-    # Sort results by melody_id
-    all_features.sort(key=lambda x: x[0])
+    if n_undefined and not nan_for_undefined:
+        _warn_future_default(
+            f"{n_undefined} feature values are undefined for their melody and are "
+            "reported as 0.0 or None",
+            "report them as NaN",
+            "nan_for_undefined=True",
+        )
 
-    # Create DataFrame
-    df = pd.DataFrame(all_features, columns=headers)
+    df = pd.DataFrame(rows, columns=headers)
+    if one_row_per_input:
+        df.insert(2, "status", statuses)
 
     # Rename columns to use display names
     df = rename_feature_columns(df)
+
+    if scalars_only:
+        df = df[[col for col in df.columns if not _has_container_values(df[col])]]
 
     # Log timing statistics
     end_time = time.time()
     log_timing_statistics(logger, timing_stats, end_time - start_time)
 
-    logger.info(f"Successfully extracted features for {len(df)} melodies")
+    logger.info(f"Successfully extracted features for {len(results)} melodies")
 
     if long_format:
         from .reshape import to_long_format
@@ -1178,3 +1366,49 @@ def get_all_features(
         df = to_long_format(df, join_metadata=join_metadata)
 
     return df
+
+
+_MISSING = object()
+
+
+def _has_container_values(column: "pd.Series") -> bool:
+    """Whether any cell in `column` holds a dict, list, tuple, set or array."""
+    return any(isinstance(v, (dict, list, tuple, set, np.ndarray)) for v in column)
+
+
+def _warn_future_default(
+    behaviour: str, new_behaviour: str, option: str, stacklevel: int = 3
+) -> None:
+    """Warn that a 1.3.4 default that affected this result changes in 2.0.0."""
+    warnings.warn(
+        f"{behaviour}. In melody-features 2.0.0 the default will {new_behaviour}; "
+        f"pass {option} to opt in now.",
+        FutureWarning,
+        stacklevel=stacklevel,
+    )
+
+
+def _warn_future_rows(input, records, one_row_per_input: bool, n_failed: int = 0) -> None:
+    """Warn when the 1.3.4 row rules dropped or reordered inputs."""
+    if one_row_per_input:
+        return
+    skipped = sum(1 for r in records if r.melody_num is None) + n_failed
+    reordered = isinstance(input, list) and [r.melody_id for r in records] != [
+        str(p) for p in input
+    ] and not _is_melody_list_input(input)
+    if skipped or reordered:
+        what = []
+        if skipped:
+            what.append(f"{skipped} inputs were skipped and have no row")
+        if reordered:
+            what.append("the list of paths was sorted, so rows are not in the order given")
+        _warn_future_default(
+            "; ".join(what).capitalize(),
+            "give one row per input, in the order given, with a status column",
+            "one_row_per_input=True",
+            stacklevel=4,
+        )
+
+
+def _is_melody_list_input(input) -> bool:
+    return isinstance(input, list) and bool(input) and all(isinstance(m, Melody) for m in input)

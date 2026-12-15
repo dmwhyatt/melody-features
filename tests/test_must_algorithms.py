@@ -49,7 +49,21 @@ MUST_FEATURE_NAMES = MUST_SCALAR_FEATURE_NAMES | MUST_DISTRIBUTION_FEATURE_NAMES
 
 
 def _melody(pitches, starts, ends, tempo=120.0) -> Melody:
-    return Melody(make_melody(pitches, starts, ends, tempo=tempo))
+    try:
+        return Melody(make_melody(pitches, starts, ends, tempo=tempo))
+    except ValueError:
+        # Degenerate notes (e.g. zero length) are rejected by `from_notes`
+        # since #37; build them directly to check MUST copes with them anyway.
+        return Melody(
+            {
+                "ID": "test",
+                "pitches": list(pitches),
+                "starts": [float(s) for s in starts],
+                "ends": [float(e) for e in ends],
+                "tempo": tempo,
+                "total_duration": max(ends, default=0.0),
+            }
+        )
 
 
 @pytest.mark.parametrize(

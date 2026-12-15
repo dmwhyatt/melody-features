@@ -41,20 +41,14 @@ NONDETERMINISTIC = {
 RTOL = 1e-6
 ATOL = 1e-9
 
-# Some columns turn a float into a discrete result: an argmax over bins, the
-# sign of a sum, or a histogram bin. When the float is at a tie (or at zero) to within rounding
+# Some columns turn a float into a discrete result: the sign of a sum, or a
+# histogram bin. When the float is at a tie (or at zero) to within rounding
 # noise, the result depends on summation order, which differs between CPUs and
 # numpy versions. For these columns the tolerance is applied to the underlying
 # float instead: a differing value is accepted only when that row's float is at
-# a tie within RTOL/ATOL. See ``_ambiguous``.
+# a tie within RTOL/ATOL. See ``_ambiguous``. (The beat-histogram pulse
+# features were listed here until P4a made their histogram exact.)
 
-# Pick a beat-histogram bin by argmax (also ``*_tempo_standardized``).
-PULSE_COLUMNS = {
-    "timing.strongest_rhythmic_pulse",
-    "timing.second_strongest_rhythmic_pulse",
-    "timing.harmonicity_of_two_strongest_rhythmic_pulses",
-    "timing.strength_ratio_of_two_strongest_rhythmic_pulses",
-}
 # Sign of the summed interpolation-contour gradients.
 SIGN_OF_SUM_COLUMNS = {"contour.interpolation_contour_global_direction"}
 # Equal-width histogram (``histogram_bins``) of the 24 key correlations.
@@ -165,15 +159,6 @@ def _melody(part: str, name: str):
     return Melody(import_midi(_input_path(part, name)))
 
 
-def _histogram_has_tie(part: str, name: str, standardized: bool) -> bool:
-    """Whether the row's beat histogram has near-equal values among its top three bins."""
-    from melody_features.feature_definitions.timing import _precompute_beat_histogram_data
-
-    normal, std, *_ = _precompute_beat_histogram_data(_melody(part, name))
-    top = sorted(std if standardized else normal, reverse=True)[:3]
-    return any(math.isclose(a, b, rel_tol=RTOL, abs_tol=ATOL) for a, b in zip(top, top[1:]))
-
-
 def _gradient_sum_is_zero(part: str, name: str) -> bool:
     """Whether the row's interpolation-contour gradients sum to zero within tolerance."""
     from melody_features.contour.interpolation_contour import InterpolationContour
@@ -208,9 +193,6 @@ def _ambiguous(part: str, name: str, col: str) -> bool:
             return _gradient_sum_is_zero(part, name)
         if col in KEY_CORRELATION_HISTOGRAM_COLUMNS:
             return _value_on_bin_edge(part, name)
-        base = col.removesuffix("_tempo_standardized")
-        if base in PULSE_COLUMNS:
-            return _histogram_has_tie(part, name, standardized=base != col)
     except Exception:
         pass
     return False
