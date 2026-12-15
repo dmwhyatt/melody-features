@@ -199,6 +199,12 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - Corpus statistics accept a relative or symlinked corpus directory, and the
   cache file is written through a unique temporary file that is removed if
   writing fails. Phrases cut from a melody keep its tempo map.
+- `phrase_gap` is now measured in quarter notes, following the tempo map, as
+  the documentation always said. Before 1.4.0 the onsets were compared in
+  seconds, so at 120 BPM the default of 1.5 meant 3 quarter notes. With the
+  default, an inter-onset interval longer than a dotted quarter now starts a
+  phrase; pass a larger `phrase_gap` to keep long notes inside phrases.
+  Corpus statistics record the gap and must be regenerated.
 - Corpus features `df_mean_entropy`, `df_mean_productivity`,
   `df_simpsons_d`, `df_yules_k`, `df_sichels_s`, `df_honores_h`,
   `tfidf_mean_entropy`, `tfidf_yules_k` and `tfidf_simpsons_d`, completing
