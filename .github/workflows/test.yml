@@ -20,9 +20,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
         python-version: ["3.10", "3.11", "3.12", "3.13"]
-        include:
-          - os: macos-latest
-            python-version: "3.12"
+        # macOS runners are scarce, so the cross-platform check runs only on
+        # pushes to main, not on pull requests or pushes to develop.
+        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"os":"macos-latest","python-version":"3.12"}]' || '[]') }}
 
     steps:
     - uses: actions/checkout@v5
