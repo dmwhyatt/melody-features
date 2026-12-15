@@ -174,3 +174,12 @@ def times_to_ticks(times: list[float], tempo: float = 120.0, ppqn: int = 480) ->
         List of times converted to MIDI ticks
     """
     return [time_to_ticks(t, tempo, ppqn) for t in times]
+
+
+def finite_values(values) -> list[float]:
+    """The values that are neither NaN nor infinite, in order.
+
+    Used to summarise per-note vectors whose undefined entries are kept as
+    NaN or Inf for fidelity to the source toolbox (#38).
+    """
+    return [float(value) for value in values if np.isfinite(value)]

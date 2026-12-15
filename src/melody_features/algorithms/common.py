@@ -7,6 +7,7 @@ since they do not group well with the others.
 
 __author__ = "David Whyatt"
 
+from functools import lru_cache
 from typing import Optional
 
 import numpy as np
@@ -240,87 +241,86 @@ def _scale_pitch_classes_from_key_string(key_string: str) -> list[int]:
     return [(root + i) % 12 for i in (0, 2, 4, 5, 7, 9, 11)]
 
 
-def compute_tonality_vector(pitch_classes) -> list[tuple[str, float]]:
-    """Compute tonality vector for a sequence of pitch classes.
+# Conventional key spellings: flats for Db, Eb, Ab and Bb major and for
+# eb and bb minor, sharps otherwise (#38). Minor keys are lower case.
+_MAJOR_KEY_NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+_MINOR_KEY_NAMES = ["c", "c#", "d", "eb", "e", "f", "f#", "g", "g#", "a", "bb", "b"]
+
+# Krumhansl & Kessler (1982) probe-tone profiles, normalised to sum to 1.
+_MAJOR_PROFILE = np.array(
+    [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+)
+_MINOR_PROFILE = np.array(
+    [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+)
+_MAJOR_PROFILE = _MAJOR_PROFILE / _MAJOR_PROFILE.sum()
+_MINOR_PROFILE = _MINOR_PROFILE / _MINOR_PROFILE.sum()
+_ROTATED_MAJOR = np.array([np.roll(_MAJOR_PROFILE, i) for i in range(12)])
+_ROTATED_MINOR = np.array([np.roll(_MINOR_PROFILE, i) for i in range(12)])
+
+
+def pitch_class_distribution(pitch_classes, weights=None) -> np.ndarray:
+    """Pitch-class distribution, weighted by `weights` (e.g. durations) if given.
+
+    Without weights each note counts once. Returns 12 zeros for empty input or
+    when every weight is zero.
+    """
+    pitch_classes = np.asarray(pitch_classes, dtype=int).reshape(-1)
+    if pitch_classes.size == 0:
+        return np.zeros(12)
+    if weights is None:
+        weights = np.ones(pitch_classes.size)
+    weights = np.asarray(weights, dtype=float).reshape(-1)
+    if weights.size != pitch_classes.size:
+        raise ValueError("weights must have one value per pitch class")
+    weights = np.clip(weights, 0.0, None)
+    dist = np.bincount(pitch_classes % 12, weights=weights, minlength=12)
+    total = dist.sum()
+    return dist / total if total > 0 else np.zeros(12)
+
+
+@lru_cache(maxsize=512)
+def _tonality_vector_from_distribution(distribution: tuple) -> tuple:
+    """Key correlations for a 12-value pitch-class distribution (cached, #41)."""
+    dist = np.asarray(distribution, dtype=float)
+    # No notes, or every pitch class equally weighted (e.g. a chromatic run):
+    # the correlation is undefined, so every key scores 0.
+    if not dist.any() or np.ptp(dist) == 0:
+        return tuple(
+            [(name + " major", 0.0) for name in _MAJOR_KEY_NAMES]
+            + [(name + " minor", 0.0) for name in _MINOR_KEY_NAMES]
+        )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        major = [np.corrcoef(dist, profile)[0, 1] for profile in _ROTATED_MAJOR]
+        minor = [np.corrcoef(dist, profile)[0, 1] for profile in _ROTATED_MINOR]
+    keys = []
+    for i in range(12):
+        keys.append((_MAJOR_KEY_NAMES[i] + " major", float(major[i])))
+        keys.append((_MINOR_KEY_NAMES[i] + " minor", float(minor[i])))
+    return tuple(sorted(keys, key=lambda x: x[1], reverse=True))
+
+
+def compute_tonality_vector(pitch_classes, weights=None) -> list[tuple[str, float]]:
+    """Krumhansl-Schmuckler key correlations for a sequence of pitch classes.
 
     Parameters
     ----------
     pitch_classes : list or numpy.ndarray
         List or array of pitch classes (0-11)
+    weights : list or numpy.ndarray, optional
+        One weight per note. Krumhansl (1990) and MIDI Toolbox's `kkkey`
+        weight each pitch class by its total duration, so pass note durations
+        here. Without weights every note counts once.
 
     Returns
     -------
     list[tuple[str, float]]
-        List of (key, correlation) tuples sorted by correlation value
+        List of (key, correlation) tuples sorted by correlation value. Major
+        keys are capitalised (``"Eb major"``), minor keys are lower case
+        (``"f# minor"``). Results are cached per distribution.
     """
-    # Convert to numpy array if not already
-    pitch_classes = np.asarray(pitch_classes)
-
-    # Check if array is empty
-    if pitch_classes.size == 0:
-        return [
-            ("C major", 0.0),
-            ("C# major", 0.0),
-            ("D major", 0.0),
-            ("D# major", 0.0),
-            ("E major", 0.0),
-            ("F major", 0.0),
-            ("F# major", 0.0),
-            ("G major", 0.0),
-            ("G# major", 0.0),
-            ("A major", 0.0),
-            ("A# major", 0.0),
-            ("B major", 0.0),
-            ("c minor", 0.0),
-            ("c# minor", 0.0),
-            ("d minor", 0.0),
-            ("d# minor", 0.0),
-            ("e minor", 0.0),
-            ("f minor", 0.0),
-            ("f# minor", 0.0),
-            ("g minor", 0.0),
-            ("g# minor", 0.0),
-            ("a minor", 0.0),
-            ("a# minor", 0.0),
-            ("b minor", 0.0),
-        ]
-
-    # Create key name lists
-    major_keys = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-    minor_keys = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"]
-
-    # Define major and minor key profiles (pre-normalized)
-    major_profile = np.array(
-        [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
-    )
-    minor_profile = np.array(
-        [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
-    )
-
-    # Normalize profiles once
-    major_profile = major_profile / np.sum(major_profile)
-    minor_profile = minor_profile / np.sum(minor_profile)
-
-    # Count pitch class occurrences once
-    pc_counts = np.bincount(pitch_classes, minlength=12)
-    pc_dist = pc_counts / np.sum(pc_counts)
-
-    # Pre-compute all rotated profiles
-    rotated_major = np.array([np.roll(major_profile, i) for i in range(12)])
-    rotated_minor = np.array([np.roll(minor_profile, i) for i in range(12)])
-
-    # Compute correlations for all keys at once
-    major_corrs = np.array([np.corrcoef(pc_dist, rm)[0, 1] for rm in rotated_major])
-    minor_corrs = np.array([np.corrcoef(pc_dist, rm)[0, 1] for rm in rotated_minor])
-
-    # Create list of (key, correlation) tuples
-    key_correlations = []
-    for i in range(12):
-        key_correlations.append((major_keys[i] + " major", float(major_corrs[i])))
-        key_correlations.append((minor_keys[i] + " minor", float(minor_corrs[i])))
-
-    # Sort by correlation value, descending
-    return sorted(key_correlations, key=lambda x: x[1], reverse=True)
+    distribution = pitch_class_distribution(pitch_classes, weights)
+    return list(_tonality_vector_from_distribution(tuple(distribution.tolist())))
 
 
 def arpeggiation_proportion(pitch_values: list[float]) -> float:
@@ -624,6 +624,27 @@ def melodic_embellishment_proportion(
     return 0.0
 
 
+def _scale_step(previous: int, current: int, scale: list[int]) -> int:
+    """Direction of a step between adjacent scale degrees, or 0 if not a step.
+
+    Both pitches must be in `scale`, be adjacent degrees, and lie in adjacent
+    positions in the same register: the actual interval must equal the distance
+    between the two degrees, so 60 -> 74 (C to D an octave up) is a leap, not a
+    step (#26). Steps across the octave boundary (B -> C) are recognised.
+    """
+    prev_pc = previous % 12
+    curr_pc = current % 12
+    if prev_pc not in scale or curr_pc not in scale:
+        return 0
+    degree_change = (scale.index(curr_pc) - scale.index(prev_pc)) % len(scale)
+    interval = current - previous
+    if degree_change == 1 and interval == (curr_pc - prev_pc) % 12:
+        return 1
+    if degree_change == len(scale) - 1 and interval == -((prev_pc - curr_pc) % 12):
+        return -1
+    return 0
+
+
 def longest_monotonic_conjunct_scalar_passage(
     pitches: list[int], key_correlations: Optional[list] = None
 ) -> int:
@@ -684,47 +705,25 @@ def longest_monotonic_conjunct_scalar_passage(
         return 0
 
     # Find longest monotonic scalar sequence
-    longest_sequence = 0
+    longest_sequence = 1
     current_sequence = 1
     direction = None
 
     for i in range(1, len(deduped)):
-        interval = deduped[i] - deduped[i - 1]
-
-        # Check if notes are adjacent scale degrees
-        curr_pc = deduped[i] % 12
-        prev_pc = deduped[i - 1] % 12
-
-        if curr_pc not in scale or prev_pc not in scale:
+        step = _scale_step(deduped[i - 1], deduped[i], scale)
+        if step == 0:
             current_sequence = 1
             direction = None
             continue
-
-        curr_scale_pos = scale.index(curr_pc)
-        prev_scale_pos = scale.index(prev_pc)
-
-        # Check if they're adjacent in the scale
-        scale_interval = (curr_scale_pos - prev_scale_pos) % len(scale)
-        if scale_interval != 1 and scale_interval != len(scale) - 1:
-            current_sequence = 1
-            direction = None
-            continue
-
-        # Check direction
-        curr_direction = 1 if interval > 0 else -1
-
-        if direction is None:
-            direction = curr_direction
-            current_sequence = 2
-        elif direction == curr_direction:
+        if direction == step:
             current_sequence += 1
         else:
             current_sequence = 2
-            direction = curr_direction
-
+            direction = step
         longest_sequence = max(longest_sequence, current_sequence)
 
-    return longest_sequence
+    # A lone note is not a passage: report 0, as longest_conjunct_scalar_passage does.
+    return longest_sequence if longest_sequence >= 2 else 0
 
 
 def longest_conjunct_scalar_passage(
@@ -772,30 +771,18 @@ def longest_conjunct_scalar_passage(
     scale = _scale_pitch_classes_from_key_string(key_correlations[0][0])
 
     # Find longest scalar sequence
-    longest_sequence = 0
+    longest_sequence = 1
     current_sequence = 1
 
     for i in range(1, len(deduped)):
-        curr_pc = deduped[i] % 12
-        prev_pc = deduped[i - 1] % 12
-
-        if curr_pc not in scale or prev_pc not in scale:
-            current_sequence = 1
-            continue
-
-        curr_scale_pos = scale.index(curr_pc)
-        prev_scale_pos = scale.index(prev_pc)
-
-        # Check if they're adjacent in the scale (in either direction)
-        scale_interval = (curr_scale_pos - prev_scale_pos) % len(scale)
-        if scale_interval == 1 or scale_interval == len(scale) - 1:
+        if _scale_step(deduped[i - 1], deduped[i], scale):
             current_sequence += 1
         else:
             current_sequence = 1
-
         longest_sequence = max(longest_sequence, current_sequence)
 
-    return longest_sequence
+    # A lone note is not a passage: report 0, as the monotonic variant does.
+    return longest_sequence if longest_sequence >= 2 else 0
 
 
 def proportion_conjunct_scalar(

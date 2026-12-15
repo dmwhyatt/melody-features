@@ -90,8 +90,10 @@ class Config:
         Per-entry ``IDyOMConfig.corpus`` and ``FantasticConfig.corpus``
         override this when set.
     key_estimation :
-        ``"always_read_from_file"``, ``"infer_if_necessary"`` (default), or
-        ``"always_infer"``.
+        ``"always_read_from_file"``, ``"infer_if_necessary"``, or
+        ``"always_infer"`` (default). MIDI key signatures are often
+        placeholders (every bundled Essen file says major), so the key is
+        inferred from the notes unless one of the other strategies is chosen.
     key_finding_algorithm :
         Currently only ``"krumhansl_schmuckler"``.
     """
@@ -99,7 +101,7 @@ class Config:
     idyom: dict[str, IDyOMConfig]
     fantastic: FantasticConfig
     corpus: Optional[os.PathLike] = None
-    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "infer_if_necessary"
+    key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer"
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 
     def __post_init__(self):
@@ -153,7 +155,7 @@ def _setup_default_config(config: Optional[Config]) -> Config:
                 phrase_gap=1.5,
                 corpus=None,
             ),
-            key_estimation="infer_if_necessary",
+            key_estimation="always_infer",
         )
     return config
 

@@ -88,7 +88,7 @@ def _idyom_mean_information_content(
     melody: Melody,
     config_key: str,
     corpus: Optional[os.PathLike] = None,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
 ) -> float:
     """Run IDyOM for one melody and return mean information content."""
     if config_key not in _DEFAULT_IDYOM_CONFIGS:
@@ -134,7 +134,7 @@ def get_idyom_results(
     ppm_order,
     corpus_path,
     experiment_name="IDyOM_Feature_Set_Results",
-    key_estimation="infer_if_necessary",
+    key_estimation="always_infer",
 ) -> dict:
     logger = logging.getLogger("melody_features")
     """Run IDyOM on the input MIDI directory and return mean information content for each melody.
@@ -348,7 +348,7 @@ def _remove_key_signatures(track) -> None:
 def create_temp_midi_with_key_signature(
     input_directory: str,
     temp_dir: str,
-    key_estimation: str = "infer_if_necessary",
+    key_estimation: str = "always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
 ) -> str:
     """
@@ -436,7 +436,8 @@ def create_temp_midi_with_key_signature(
 
                     key_name, mode = infer_key_from_pitches(
                         melody.pitches,
-                        algorithm=key_finding_algorithm
+                        algorithm=key_finding_algorithm,
+                        durations=[e - s for s, e in zip(melody.starts, melody.ends)],
                     )
                     if key_name and mode:
                         detected_key = f"{key_name} {mode}"

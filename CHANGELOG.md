@@ -103,6 +103,45 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   different bins on different machines (e.g. 40 or 60 BPM), and turned
   "no second pulse" into strength ratios around 10^14. A one-note melody's
   beat-histogram features are 0.
+- `ivdirdist1` keeps descending (negative) and balanced (zero) biases; it
+  used to drop every bias that was not positive (#20).
+- Histogram labels show as many decimals as needed to keep narrow bins
+  apart, so close values are no longer merged and counts always add up to
+  the number of observations (`ioi_histogram`, `duration_histogram`,
+  `tonalness_histogram`) (#25).
+- Scalar-passage features count a step only between adjacent scale degrees
+  in the same register: 60 → 74 is a leap, not a step. B → C across the
+  octave is still a step. Both longest-passage functions give 0 when there
+  is no step at all (#26).
+- The five `narmour_*` features are the mean over every three-note group;
+  they used to describe only the last three notes. They are labelled MIDI
+  Toolbox features, not IDyOM ones (#38).
+- `mobility` keeps one value per note (NaN where undefined, as in MIDI
+  Toolbox) instead of returning an empty list, and `mean_mobility`,
+  `mobility_std`, `mean_tessitura` and `tessitura_std` summarise the finite
+  values. A melody that opened with a repeated pitch used to get NaN or
+  infinity (36% of Essen melodies) (#38).
+- Key-finding weights pitch classes by duration (Krumhansl–Schmuckler, MIDI
+  Toolbox `kkkey`) instead of counting notes, and spells keys with flats
+  where that is usual (`Bb major`, not `A# major`). This affects `key`,
+  `mode`, `referent`, `inscale`, `tonalness`, `tonal_clarity`,
+  `tonal_spike`, `tonalness_histogram`, the scalar-passage features, tonal
+  tension and the key written for IDyOM (#38). `temperley_likelihood` and
+  `key_entropy` take only pitches, so they still choose the key by note
+  count and can disagree with `mode` when note lengths differ. A melody
+  whose pitch classes are all equally weighted (e.g. a chromatic run) scores
+  0 for every key instead of making the tonality features fail, and an
+  unknown `key_estimation` raises a ValueError.
+- `temperley_likelihood` is deterministic: the central pitch is integrated
+  over its prior instead of drawn at random. It still returns a probability;
+  `log=True` returns the natural log-likelihood instead, which long melodies
+  need because their probability underflows to 0 (#38). It covers the
+  whole MIDI range: pitches 120–127 raised an IndexError, and a pitch outside
+  0–127 or not a whole number now raises a ValueError.
+- Tonal tension reads a melody's own key signature (with the minor-key
+  fifths from #13) instead of reading the MIDI file again, so melodies built
+  in memory with a key signature use it too.
+- Tonality features of an empty melody no longer raise.
 
 ### Added
 
@@ -130,6 +169,15 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 
 ### Changed
 
+- `key_estimation` defaults to `"always_infer"` instead of
+  `"infer_if_necessary"`: MIDI key signatures are often placeholders (every
+  bundled Essen file says major, while 19% are minor by the key finder), so
+  `key`, `mode` and the features that depend on them now come from the notes
+  unless another strategy is chosen.
+- Key correlations and tonal-tension ribbons are computed once per melody
+  and reused by every feature that needs them (#41).
+- `compltrans` documents that it is not transposition-invariant and how to
+  transpose to C first (#38).
 - Python 3.10 or later is now required; 3.9 reached end of life in
   October 2025. CI now tests Python 3.10–3.13 on Linux and 3.12 on macOS.
 
