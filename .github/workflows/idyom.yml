@@ -1,0 +1,44 @@
+name: IDyOM (Docker)
+
+# Builds the repository's Dockerfile, which installs IDyOM with
+# install_idyom.sh, and runs the IDyOM tests inside it (#42). By hand, and
+# on pull requests that change the IDyOM code or the image.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - "Dockerfile"
+      - "requirements.txt"
+      - "src/melody_features/install_idyom.sh"
+      - "src/melody_features/idyom/**"
+      - "src/melody_features/idyom_interface.py"
+      - "src/melody_features/pipeline/**"
+      - "src/melody_features/features.py"
+      - "tests/test_idyom*.py"
+      - ".github/workflows/idyom.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  idyom:
+    name: IDyOM in Docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Build image
+      run: docker build -t melody-features-idyom .
+
+    # MELODY_FEATURES_REQUIRE_IDYOM turns the end-to-end test's skip (no
+    # working IDyOM) into a failure.
+    - name: Run IDyOM tests
+      run: >
+        docker run --rm -e MELODY_FEATURES_REQUIRE_IDYOM=1 melody-features-idyom
+        bash -c 'pip install -q "hypothesis>=6.100" &&
+        python -m pytest tests/test_idyom_e2e.py tests/test_idyom.py
+        tests/test_idyom_setup.py tests/test_idyom_corpus_config.py
+        -o addopts="--import-mode=importlib" -rs'

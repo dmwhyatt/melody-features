@@ -4,3 +4,4 @@ recursive-include src/melody_features *.mid
 recursive-include src/melody_features *.midi 
 include CITATION.cff
 include CHANGELOG.md
+include src/melody_features/melsim_wrapper/melsim_batch.R

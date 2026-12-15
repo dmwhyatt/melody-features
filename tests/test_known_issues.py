@@ -469,11 +469,13 @@ def _have_melsim() -> bool:
     return check.returncode == 0
 
 
-needs_melsim = pytest.mark.skipif(not _have_melsim(), reason="needs Rscript and R package melsim")
+_HAVE_MELSIM = _have_melsim()
+if not _HAVE_MELSIM and os.environ.get("MELODY_FEATURES_REQUIRE_MELSIM"):
+    raise RuntimeError("MELODY_FEATURES_REQUIRE_MELSIM is set but Rscript or melsim is missing")
+needs_melsim = pytest.mark.skipif(not _HAVE_MELSIM, reason="needs Rscript and R package melsim")
 
 
 @needs_melsim
-@known_issue(31, raises=ValueError)
 def test_31_missing_file_does_not_discard_valid_scores(tmp_path):
     from melody_features.melsim_wrapper.melsim import _compute_batch_similarities
 
@@ -488,7 +490,6 @@ def test_31_missing_file_does_not_discard_valid_scores(tmp_path):
 
 
 @needs_melsim
-@known_issue(32, raises=RuntimeError)
 def test_32_quoted_filenames_reach_r_intact(tmp_path):
     from melody_features.melsim_wrapper.melsim import _compute_batch_similarities
 

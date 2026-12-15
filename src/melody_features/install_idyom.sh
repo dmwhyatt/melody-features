@@ -3,9 +3,11 @@ set -e
 
 echo "IDyOM installer for Linux/macOS"
 
-# Detect if running in Docker container (no sudo available)
-if [ -f /.dockerenv ] || [ -f /proc/1/cgroup ] && grep -q docker /proc/1/cgroup; then
-    echo "Detected Docker container - running without sudo"
+# Use sudo for system packages only when it is needed and available: not in
+# a Docker container, not as root and not where sudo is missing. A Docker
+# build has no /.dockerenv yet, but runs as root without sudo.
+if [ -f /.dockerenv ] || [ "$(id -u)" -eq 0 ] || ! command -v sudo >/dev/null 2>&1; then
+    echo "Running in a container, as root or without sudo - not using sudo"
     DOCKER_MODE=true
 else
     DOCKER_MODE=false

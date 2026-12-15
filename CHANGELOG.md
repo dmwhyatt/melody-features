@@ -255,6 +255,26 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - Python 3.10 or later is now required; 3.9 reached end of life in
   October 2025. CI now tests Python 3.10–3.13 on Linux and 3.12 on macOS.
 
+### Fixed
+
+- melsim: every call now goes through one fixed R script
+  (`melsim_wrapper/melsim_batch.R`) that reads file paths, note lists and
+  measure names from a JSON file, so any UTF-8 file name works, including
+  ones with quotes, backslashes, newlines or non-ASCII characters (#32). A
+  file name that is not valid UTF-8 raises a ValueError. The R packages now
+  include jsonlite, and `install_dependencies()` raises if a package is
+  still missing afterwards.
+- melsim: a missing or unreadable file, an unknown measure or an undefined
+  score in a batch no longer discards the other scores. Each comparison gets
+  its own result in order; failed ones are left out of the result dict and
+  logged with R's reason. Scores are checked on the way back and keep full
+  precision (the batch path previously rounded to 4 decimal places) (#31).
+- melsim: a single comparison raises `RuntimeError` with R's reason when it
+  cannot run, and returns NaN with a warning when melsim gives no score.
+- melsim: works with melsim 0.13, whose `read_midi` returns a list.
+- melsim: temporary R files are written to a private temporary directory,
+  not into the installed package.
+
 ### Testing
 
 - A stored baseline of every feature value from 1.3.4, for a fixed sample of
@@ -271,6 +291,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - Property-based tests with Hypothesis and hand-worked examples (#35).
 - Warnings are no longer suppressed globally in the test configuration, and
   pull requests now build the documentation.
+- CI runs the melsim tests against real R and melsim (pinned), and runs
+  IDyOM end to end in the repository's Docker image on changes to the IDyOM
+  code (#42).
 
 ## [1.3.4] - 2026-11-18
 
