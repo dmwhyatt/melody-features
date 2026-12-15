@@ -768,20 +768,72 @@ Reproducing the FANTASTIC R code
 
 ``get_all_features(..., fantastic_parity=True)`` (also accepted by
 ``get_fantastic_features``, ``get_lexical_diversity_features`` and
-``get_corpus_features``) reproduces the output of FANTASTIC 1.0's R code,
-quirks included, instead of the documented definitions:
+``get_corpus_features``) reproduces the output of FANTASTIC 1.0's R code
+instead of the documented definitions. It is meant for comparison with
+published FANTASTIC results, not as a better set of features.
 
-* only phrases of 3 to 23 notes are analysed;
-* m-type durations are sounding durations, not inter-onset intervals;
-* Simpson's D and Yule's K are computed as the R code computes them (using
-  the position in the frequency spectrum where the definition uses the
-  frequency), and Honoré's H is ``100 (ln N - V1 / V)``;
+.. warning::
+
+   Parity reproduces the R code's bugs and quirks along with its results.
+   Several values under ``fantastic_parity=True`` do not mean what their
+   names say. Read the list below before analysing them; with the default
+   (``fantastic_parity=False``) none of these apply.
+
+What changes under parity:
+
+* only phrases of 3 to 23 notes are analysed; a melody with none has NaN
+  summary features and no m-type or corpus features;
 * summary features (pitch, interval, duration, tonality and contour
   features) are computed on every phrase and averaged over the phrases; a
-  label takes the value of most phrases. The pitch, interval and duration
-  entropies are divided by log2 of 24, 23 and 24, ``modal_interval`` and
-  ``modal_duration`` are the position of the mode in the sorted table of
-  values, and the polynomial contour is NaN for phrases over 30 seconds.
+  label takes the value of most phrases (ties go to the first in sorted
+  order);
+* m-type durations are sounding durations, so a rest does not lengthen the
+  note before it.
+
+Known bugs and quirks of the R code that parity reproduces:
+
+* **modal_interval and modal_duration are positions, not values.** The R
+  code returns where the most frequent value falls in the sorted list of
+  distinct values (``which(table(x) == max(table(x)))``), counted from 1,
+  and takes the last one on a tie. For intervals ``[-2, 0, 2, 2]`` it gives
+  3, not 2. Averaged over phrases, the result has no musical meaning.
+* **Duration transitions misclassify ratios.** Ratios of consecutive
+  durations are rounded to 2 decimal places and then compared:
+
+  - ``half_duration_transitions`` counts any ratio that rounds to 2, so a
+    dotted note followed by its undotted value (ratio 1.5) counts as a
+    half transition;
+  - ``dotted_duration_transitions`` never counts a 1:3 ratio (0.33 is not
+    equal to 1/3) and only counts ratios that round to 3.
+* **Key correlations weight pitch classes by pitch number.** Each note adds
+  its MIDI pitch times its duration to its pitch class, so higher notes
+  weigh more. This affects ``tonalness``, ``tonal_clarity``,
+  ``tonal_spike`` and ``mode``.
+* **Entropies use a fixed divisor.** ``pitch_entropy``, ``interval_entropy``
+  and ``duration_entropy`` are divided by log2 of 24, 23 and 24 (the phrase
+  length limit), not by log2 of the number of possible values.
+* **Interpolation contour.** A single interior turning point is ignored
+  (the R code counts the first note as a candidate and needs more than 2).
+  Gradients are weighted by ``round(10 * seconds)``, so the features depend
+  on tempo and a segment shorter than 0.05 seconds is dropped. The global
+  direction is the sign of a sum of gradients; where the exact sum is 0,
+  rounding decides the sign, and it can differ between machines (R adds in
+  long double, which is plain double on Apple silicon).
+* **Polynomial contour** is NaN for phrases longer than 30 seconds, and
+  zero for a phrase on one pitch. Where a polynomial fits a phrase exactly,
+  R's ``stepAIC`` stops with an error; melody-features picks the simplest
+  exact model instead.
+* **M-type statistics.** Simpson's D and Yule's K use the position in the
+  frequency spectrum where the formula uses the frequency, so they do not
+  measure repetition as defined. If any n-gram order has a single token,
+  Simpson's D is 0 for the whole melody. Honoré's H is
+  ``100 (ln N - V1 / V)`` (operator precedence; the definition is
+  ``100 ln N / (1 - V1 / V)``) and is 0 when no type occurs once.
+
+Two things in the R code are not reproduced: its melody-level averaging
+returns NA for every numeric feature under R 4.0 or later (character
+columns are no longer factors), and it stops on the first melody with no
+analysable phrase. melody-features follows what the code was meant to do.
 
 Corpus statistics record whether they were built with ``parity``, and
 features refuse statistics built the other way. A melody with no phrase of

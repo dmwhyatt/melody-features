@@ -6,7 +6,8 @@ FANTASTIC technical report (Müllensiefen, 2009). The R code instead
 computes each summary feature on every phrase of 3 to 23 notes
 (``summary.phr.features``) and gives the melody the mean over its phrases,
 or the most frequent value for a label (``compute.features``). This module
-reproduces that, quirks included:
+reproduces that, bugs and quirks included (see "Reproducing the FANTASTIC
+R code" in the usage guide):
 
 - pitch, interval and duration entropies are divided by log2 of 24, 23 and
   24, the phrase length limit, whatever the alphabet;
@@ -14,7 +15,9 @@ reproduces that, quirks included:
   the sorted table of values (``which(table(x) == max(table(x)))``), counted
   from 1, not the value itself; the last mode is taken when there is a tie;
 - duration ratios are rounded to 2 decimal places before they are compared,
-  so a ratio of 1/3 is only counted through ``round(ratio) == 3``;
+  so a ratio of 1/3 is never counted as dotted, and any ratio that rounds to
+  2 (a dotted note followed by its undotted value, 1.5, included) counts as
+  a half transition;
 - the key profile correlations weight each pitch class by pitch number
   times duration in sixteenths;
 - the interpolation contour keeps turning points only when there are at

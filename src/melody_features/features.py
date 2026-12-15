@@ -856,7 +856,9 @@ def get_fantastic_features(
     max_ngram_order : int, optional
         Maximum inclusive n-gram length (default: 5)
     fantastic_parity : bool, optional
-        Reproduce the FANTASTIC R code, quirks included (default: False)
+        Reproduce the FANTASTIC 1.0 R code, bugs included; some values then
+        do not mean what their names say (see "Reproducing the FANTASTIC R
+        code" in the usage guide) (default: False)
 
     Returns
     -------
@@ -1123,11 +1125,18 @@ def get_all_features(
         to CSV and read back unchanged (default: False)
     fantastic_parity : bool
         If True, FANTASTIC features reproduce the FANTASTIC 1.0 R code,
-        including its known quirks: phrases of 3 to 23 notes only, sounding
-        durations for m-types, summary features averaged over phrases, and
-        the R formulas for the m-type statistics. Corpus statistics are cached
-        separately for this setting. If False (the default), FANTASTIC
-        features follow the published definitions (default: False)
+        bugs included, for comparison with published FANTASTIC results:
+        phrases of 3 to 23 notes only, sounding durations for m-types,
+        summary features averaged over phrases, and the R formulas for the
+        m-type statistics. Several values then do not mean what their names
+        say: ``modal_interval`` and ``modal_duration`` are positions in a
+        sorted table, not an interval or a duration; the duration-transition
+        features misclassify some ratios; key correlations weight notes by
+        pitch number; Simpson's D, Yule's K and Honoré's H use the R code's
+        formulas. See "Reproducing the FANTASTIC R code" in the usage guide
+        for the full list. Corpus statistics are cached separately for this
+        setting. If False (the default), FANTASTIC features follow the
+        published definitions and none of this applies (default: False)
 
     Returns
     -------

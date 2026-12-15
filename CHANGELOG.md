@@ -165,7 +165,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   to 23 notes only, summary features averaged over phrases, and the R code's
   lexical statistics. Checked against the R code on 29 reference
   melodies (`tests/fantastic_reference`). By default the documented
-  definitions are used over the whole melody.
+  definitions are used over the whole melody. The R code's known bugs that parity reproduces
+  (e.g. `modal_interval` and `modal_duration` are table positions, not
+  values) are listed in the usage guide.
 - Corpus features `df_mean_entropy`, `df_mean_productivity`,
   `df_simpsons_d`, `df_yules_k`, `df_sichels_s`, `df_honores_h`,
   `tfidf_mean_entropy`, `tfidf_yules_k` and `tfidf_simpsons_d`, completing
