@@ -1,13 +1,10 @@
 name: IDyOM (Docker)
 
 # Builds the repository's Dockerfile, which installs IDyOM with
-# install_idyom.sh, and runs the IDyOM tests inside it (#42). Weekly, by
-# hand, and on changes to the IDyOM code or the image.
+# install_idyom.sh, and runs the IDyOM tests inside it (#42). By hand, and
+# on pull requests that change the IDyOM code or the image.
 
 on:
-  schedule:
-    # Mondays 05:30 UTC.
-    - cron: "30 5 * * 1"
   workflow_dispatch:
   pull_request:
     branches: [ main, develop ]

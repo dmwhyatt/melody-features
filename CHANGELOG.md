@@ -292,8 +292,8 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - Warnings are no longer suppressed globally in the test configuration, and
   pull requests now build the documentation.
 - CI runs the melsim tests against real R and melsim (pinned), and runs
-  IDyOM end to end in the repository's Docker image weekly and on changes to
-  the IDyOM code (#42).
+  IDyOM end to end in the repository's Docker image on changes to the IDyOM
+  code (#42).
 
 ## [1.3.4] - 2026-11-18
 
