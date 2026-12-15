@@ -163,3 +163,27 @@ def test_beat_histogram_of_one_note_is_empty():
                  "harmonicity_of_two_strongest_rhythmic_pulses", "rhythmic_variability",
                  "strength_ratio_of_two_strongest_rhythmic_pulses", "polyrhythms"):
         assert getattr(F, name)([0.0], [0.5]) == 0.0, name
+
+
+# --- Review fixes -------------------------------------------------------------
+
+
+def _quarters_with_tempo_change():
+    # Four quarter notes at 120 BPM, then four at 90 BPM from 2 s.
+    starts = [i * 0.5 for i in range(4)] + [2 + i * (2 / 3) for i in range(4)]
+    ends = [s + (0.5 if s < 2 else 2 / 3) for s in starts]
+    return starts, ends, [(0.0, 120.0), (2.0, 90.0)]
+
+
+def test_equal_durations_stay_equal_through_a_tempo_change():
+    from melody_features.feature_definitions import timing
+
+    starts, ends, changes = _quarters_with_tempo_change()
+    assert timing.number_of_unique_durations(starts, ends, 120, tempo_changes=changes) == 1
+    assert timing.equal_duration_transitions(starts, ends, 120, tempo_changes=changes) == 1.0
+
+
+def test_tempo_changes_at_the_same_time_keep_the_last():
+    from melody_features.feature_utils import tempo_segments
+
+    assert tempo_segments(120, [(0, 120), (4.0, 90), (4.0, 60)]) == [(0.0, 120.0), (4.0, 60.0)]

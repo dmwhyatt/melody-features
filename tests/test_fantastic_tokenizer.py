@@ -161,3 +161,56 @@ def test_lexical_and_corpus_paths_use_only_within_phrase_ngrams():
     features = _compute_corpus_feature_bundle(melody, stats, 1.5, 5)
     assert features["max_log_df"] == 3
     assert np.isfinite(features["mean_global_local_weight"])
+
+
+# --- Review fixes -------------------------------------------------------------
+
+
+def test_corpus_fingerprint_accepts_a_relative_path(tmp_path, monkeypatch):
+    import pretty_midi
+
+    from melody_features.corpus import corpus_fingerprint
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    pm = pretty_midi.PrettyMIDI()
+    inst = pretty_midi.Instrument(0)
+    inst.notes.append(pretty_midi.Note(velocity=80, pitch=60, start=0, end=0.5))
+    pm.instruments.append(inst)
+    pm.write(str(corpus / "a.mid"))
+    monkeypatch.chdir(tmp_path)
+    assert corpus_fingerprint("corpus") == corpus_fingerprint(corpus)
+
+
+def test_saving_corpus_stats_leaves_no_temporary_file(tmp_path):
+    from melody_features.corpus import save_corpus_stats
+
+    save_corpus_stats({"a": 1}, str(tmp_path / "stats.json"))
+    assert [p.name for p in tmp_path.iterdir()] == ["stats.json"]
+
+
+def test_parity_contour_summary_reaches_get_fantastic_features():
+    from melody_features.algorithms.fantastic import fantastic_melody_summary
+    from melody_features.features import get_fantastic_features
+
+    up = [60, 62, 64, 65, 67]
+    starts = [i * 0.5 for i in range(5)] + [4 + i * 0.5 for i in range(5)]
+    melody = Melody.from_notes(up + up[::-1], starts, [s + 0.5 for s in starts])
+    summary = fantastic_melody_summary(melody, phrase_gap=1.5)
+    features = get_fantastic_features(melody, fantastic_parity=True)
+    assert features["get_huron_contour_features"] == summary["huron_contour"]
+    assert features["get_interpolation_contour_features"][4] == summary["interpolation_contour_class_label"]
+
+
+def test_phrases_keep_the_tempo_map():
+    melody = Melody.from_notes(
+        [60, 62, 64, 65], [0.0, 0.5, 4.0, 4.5], [0.5, 1.0, 4.5, 5.0],
+        tempo_changes=[(0.0, 120.0), (2.0, 60.0)],
+    )
+    second = FantasticTokenizer().segment_melody(melody, phrase_gap=1.5, units="seconds")[1]
+    assert second.tempo_changes == [(0.0, 60.0)]
+
+
+def test_two_zero_intervals_are_equal():
+    tokens = FantasticTokenizer()._tokens([60, 62, 64], [0.0, 0.0, 0.0])
+    assert tokens[0].ioi_ratio == 2

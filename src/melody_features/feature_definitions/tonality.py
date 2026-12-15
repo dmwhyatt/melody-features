@@ -132,6 +132,8 @@ def _resolve_key_for_melody(
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
 ) -> Optional[str]:
     """Resolve a melody key using the requested key-estimation policy."""
+    if key_estimation not in ("always_read_from_file", "infer_if_necessary", "always_infer"):
+        raise ValueError(f"Invalid key_estimation value: {key_estimation}")
     inferred_key = None
     inferred_key_name, inferred_mode = infer_key_from_pitches(
         melody.pitches,
@@ -158,7 +160,7 @@ def _resolve_key_for_melody(
             raise ValueError(f"No key signature found in MIDI file: {melody.id}")
         return key_from_melody
 
-    # key_estimation == "always_infer"
+    # key_estimation == "infer_if_necessary": the file's key, else the inferred one.
     return key_from_melody if key_from_melody is not None else inferred_key
 
 def _tonality_correlations_for_key(correlations: list[tuple[str, float]], key_string: str) -> list[tuple[str, float]]:

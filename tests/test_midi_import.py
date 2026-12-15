@@ -13,6 +13,7 @@ from melody_features.core.representations import Melody
 from melody_features.io.midi import (
     TrackSelectionError,
     extract_key_signatures_from_midi,
+    import_midi,
     list_midi_files,
     load_midi,
 )
@@ -149,7 +150,7 @@ def test_legato_overlaps_are_trimmed_on_import():
 def test_legato_trimming_can_be_turned_off():
     melody = load_midi(FIXTURES / "legato_overlap.mid", max_legato_overlap=0)
     assert any(end > start for end, start in zip(melody.ends, melody.starts[1:]))
-    assert _check_is_monophonic(melody, max_overlap=0) is False
+    assert _check_is_monophonic(melody) is False
 
 
 def test_overlaps_longer_than_the_threshold_are_kept(tmp_path):
@@ -163,6 +164,49 @@ def test_small_overlap_in_a_hand_built_melody_is_monophonic():
     # 0.02 s at 120 BPM is 0.04 quarter notes.
     melody = Melody.from_notes([60, 62], [0.0, 0.5], [0.52, 1.0], tempo=120)
     assert _check_is_monophonic(melody)
+    # The overlap is trimmed, not just tolerated, so features never see it.
+    assert melody.ends == [0.5, 1.0]
+
+
+def test_unsorted_dict_melody_is_sorted_and_trimmed():
+    melody = Melody(
+        {"pitches": [62, 60], "starts": [0.5, 0.0], "ends": [1.0, 0.53], "tempo": 120}
+    )
+    assert melody.pitches == [60, 62]
+    assert melody.starts == [0.0, 0.5]
+    assert melody.ends == [0.5, 1.0]
+    assert _check_is_monophonic(melody)
+
+
+def test_dict_melody_with_trimming_off_keeps_the_overlap():
+    melody = Melody(
+        {
+            "pitches": [60, 62],
+            "starts": [0.0, 0.5],
+            "ends": [0.53, 1.0],
+            "tempo": 120,
+            "max_legato_overlap": 0,
+        }
+    )
+    assert melody.ends == [0.53, 1.0]
+    assert not _check_is_monophonic(melody)
+
+
+def test_tempo_changes_at_the_same_time_use_the_last():
+    from melody_features.core.representations import seconds_to_quarter_notes
+
+    assert seconds_to_quarter_notes([3.0], [(0.0, 120), (2.0, 90), (2.0, 60)]) == [5.0]
+
+
+@pytest.mark.parametrize("track", [1.0, True, [0]])
+def test_track_must_be_an_int_or_a_name(track):
+    with pytest.raises(TrackSelectionError):
+        import_midi(str(FIXTURES / "legato_overlap.mid"), track=track)
+
+
+def test_unreadable_time_signature_string_falls_back_to_four_four():
+    melody = Melody({"pitches": [60], "starts": [0.0], "ends": [0.5], "time_signature": "C"})
+    assert melody.meter == (4, 4)
 
 
 def test_notes_starting_together_are_polyphonic():
@@ -297,3 +341,31 @@ def test_recursive_discovery_matches_extensions_in_any_case(tmp_path):
         "deep.MIDI",
         "top.MID",
     ]
+
+
+def test_idyom_input_is_the_analysed_track_not_the_source_file():
+    import glob
+
+    from melody_features.idyom.runners import _melody_idyom_input_directory
+
+    melody = load_midi(FIXTURES / "multitrack_bass_first.mid", track=1)
+    directory, cleanup = _melody_idyom_input_directory(melody)
+    try:
+        (written,) = glob.glob(f"{directory}/*")
+        assert len(mido.MidiFile(written).tracks) == 1
+        rebuilt = Melody(import_midi(written))
+        assert rebuilt.pitches == melody.pitches
+        assert rebuilt.meter == melody.meter
+        assert rebuilt.key_signature == melody.key_signature
+    finally:
+        import shutil
+
+        for path in cleanup:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def test_empty_tempo_map_uses_the_melody_tempo():
+    melody = Melody(
+        {"pitches": [60, 62], "starts": [0.0, 1.0], "ends": [1.0, 2.0], "tempo": 60, "tempo_changes": []}
+    )
+    assert melody.beat_starts == [0.0, 1.0]

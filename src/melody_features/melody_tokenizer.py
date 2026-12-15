@@ -73,6 +73,18 @@ def phrase_bounds(
     return bounds
 
 
+def _shift_tempo_map(tempo_changes, offset: float) -> list:
+    """The tempo map seen from ``offset`` seconds on, with ``offset`` as time 0."""
+    changes = sorted(((float(t), float(bpm)) for t, bpm in tempo_changes or []), key=lambda c: c[0])
+    if not changes:
+        return []
+    in_force = changes[0][1]
+    for time, bpm in changes:
+        if time <= offset:
+            in_force = bpm
+    return [(0.0, in_force)] + [(time - offset, bpm) for time, bpm in changes if time > offset]
+
+
 def phrase_is_analysed(n_notes: int) -> bool:
     """FANTASTIC's phrase length limits (more than 2, fewer than 24 notes)."""
     low, high = FANTASTIC_PHRASE_LENGTH_LIMITS
@@ -201,7 +213,11 @@ class FantasticTokenizer(MelodyTokenizer):
     def _tokens(self, pitches: Sequence[int], durations: Sequence[float]) -> List[MType]:
         tokens = []
         for k in range(len(pitches) - 1):
-            ratio = durations[k + 1] / durations[k] if durations[k] > 0 else float("inf")
+            if durations[k] > 0:
+                ratio = durations[k + 1] / durations[k]
+            else:
+                # Two zero-length intervals are equal; anything after a zero is longer.
+                ratio = 1.0 if durations[k + 1] == 0 else float("inf")
             tokens.append(MType(
                 self._classify_pitch_interval(int(pitches[k + 1]) - int(pitches[k])),
                 self._classify_duration_ratio(ratio),
@@ -273,7 +289,9 @@ class FantasticTokenizer(MelodyTokenizer):
                     for p, s, e in zip(pitches, starts, ends)
                 ),
             }
-            phrases.append(Melody(midi_data, tempo=melody.tempo))
+            midi_data["tempo"] = melody.tempo
+            midi_data["tempo_changes"] = _shift_tempo_map(melody.tempo_changes, offset)
+            phrases.append(Melody(midi_data))
         return phrases
 
 

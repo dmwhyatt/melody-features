@@ -100,7 +100,8 @@ class InterpolationContour:
         self.parity = parity
         self._degenerate = len(pitches) < 2
         if self._degenerate:
-            # No gradient without two notes: every feature is NaN (#21, #39).
+            # No gradient without two notes (#21, #39): the numeric features
+            # are NaN, and global_direction and class_label are None.
             self.contour = [float("nan")]
             return
         points = self._turning_points(pitches, times, method, parity)
@@ -317,7 +318,7 @@ class InterpolationContour:
         -1
         """
         if self._degenerate:
-            return float("nan")
+            return None
         if self.parity:
             total = sum(self.contour)
             return int(np.sign(total)) if np.isfinite(total) else float("nan")
@@ -535,7 +536,7 @@ class InterpolationContour:
         'cccc'
         """
         if self._degenerate:
-            return float("nan")
+            return None
         if self.parity:
             # 4 equally spaced positions in the list of samples.
             n = len(self.contour)
@@ -543,7 +544,7 @@ class InterpolationContour:
             sampled_points = [self.contour[i] for i in indices]
         else:
             if self._gradients.size == 0:
-                return float("nan")
+                return None
             # The gradient in force at 4 equally spaced times from the first
             # onset to the last.
             ends = np.cumsum(self._durations)

@@ -220,6 +220,10 @@ def syncopation(melody: Melody) -> float:
 
     syncopation_values = []
     for i in range(n_notes):
+        if hierarchy_values[i] <= 0:
+            # Off the 32nd-note grid (triplets, unquantised timing): the note
+            # has no place in the hierarchy, so it cannot be syncopated against it.
+            continue
         if i + 1 < n_notes:
             span = float(onsets[i + 1] - onsets[i])
         else:

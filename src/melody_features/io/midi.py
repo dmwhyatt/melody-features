@@ -35,6 +35,10 @@ def _select_melody_track(
     logger = logging.getLogger("melody_features")
 
     if track is not None:
+        if isinstance(track, bool) or not isinstance(track, (int, str)):
+            raise TrackSelectionError(
+                f"track must be an instrument index (int) or name (str), got {track!r}"
+            )
         if isinstance(track, str):
             named = [inst for inst in instruments if inst.name == track]
             if not named:
@@ -150,6 +154,7 @@ def import_midi(
             "time_signature_info": time_sig_info,
             "key_signature_info": key_sig_info,
             "total_duration": total_duration,
+            "max_legato_overlap": max_legato_overlap,
         }
 
     except TrackSelectionError:

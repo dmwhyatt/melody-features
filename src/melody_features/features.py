@@ -430,6 +430,7 @@ from .pipeline.processing import (
     _build_headers,
     _melody_args,
     _process_melodies,
+    _resolve_n_jobs,
     process_melody,
 )
 from .pipeline.timing import TIMING_STAT_CATEGORIES, _init_timing_stats
@@ -675,17 +676,27 @@ def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
         Melodies with fewer than two notes give 1.0 (0.0 with ``log=True``):
         no note is predicted. Before 1.4.0 the result came from one random
         draw of the central pitch.
+
+    Raises
+    ------
+    ValueError
+        If a pitch is not a whole MIDI note number from 0 to 127.
     """
+    for pitch in pitches:
+        if not (float(pitch).is_integer() and 0 <= pitch <= 127):
+            raise ValueError(f"Pitches must be MIDI note numbers 0-127, got {pitch}")
     if len(pitches) < 2:
         return 0.0 if log else 1.0
 
-    notes_ints = np.arange(0, 120, 1)
+    # Every MIDI pitch, so any note can be looked up and the profiles are
+    # normalised over the whole MIDI range.
+    notes_ints = np.arange(0, 128, 1)
     key_profile = np.array(
         [0.184, 0.001, 0.155, 0.003, 0.191, 0.109, 0.005, 0.214, 0.001, 0.078, 0.004, 0.055]
         if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]
         else [0.192, 0.005, 0.149, 0.179, 0.002, 0.144, 0.002, 0.201, 0.038, 0.012, 0.053, 0.022]
     )
-    key_profile = np.tile(key_profile, 10)
+    key_profile = np.resize(key_profile, len(notes_ints))  # repeat by pitch class
 
     central_prior = scipy.stats.norm.pdf(notes_ints, loc=68, scale=np.sqrt(5.0))
     central_prior = central_prior / central_prior.sum()
@@ -1033,11 +1044,43 @@ def _compute_features_by_source(
             fantastic_melody_summary,
         )
 
-        apply_fantastic_summary(
-            computed_features, fantastic_melody_summary(melody, phrase_gap=phrase_gap)
-        )
+        summary = fantastic_melody_summary(melody, phrase_gap=phrase_gap)
+        apply_fantastic_summary(computed_features, summary)
+        _apply_contour_summary(computed_features, summary)
 
     return computed_features
+
+
+# Contour features are returned under the name of the function that computes
+# them, as one value or a tuple; these are the summary names in tuple order.
+_CONTOUR_SUMMARY_ENTRIES = {
+    "get_huron_contour_features": "huron_contour",
+    "get_polynomial_contour_features": "polynomial_contour_coefficients",
+    "get_interpolation_contour_features": (
+        "interpolation_contour_global_direction",
+        "interpolation_contour_mean_gradient",
+        "interpolation_contour_gradient_std",
+        "interpolation_contour_direction_changes",
+        "interpolation_contour_class_label",
+    ),
+    "get_step_contour_features": (
+        "step_contour_global_variation",
+        "step_contour_global_direction",
+        "step_contour_local_variation",
+    ),
+}
+
+
+def _apply_contour_summary(features: dict, summary: dict) -> None:
+    """Put phrase-summary contour values into the function-named entries, in place."""
+    for entry, names in _CONTOUR_SUMMARY_ENTRIES.items():
+        if entry not in features:
+            continue
+        if isinstance(names, str):
+            if names in summary:
+                features[entry] = summary[names]
+        elif all(name in summary for name in names):
+            features[entry] = tuple(summary[name] for name in names)
 
 def get_all_features(
     input: FeatureInput,
@@ -1165,6 +1208,8 @@ def get_all_features(
 
     config = _setup_default_config(config)
     _validate_config(config)
+    # Check n_jobs before loading and IDyOM, which can take minutes.
+    _resolve_n_jobs(n_jobs, 1)
 
     logger.info("Starting feature extraction job...")
 
@@ -1349,7 +1394,7 @@ def _warn_future_rows(input, records, one_row_per_input: bool, n_failed: int = 0
         return
     skipped = sum(1 for r in records if r.melody_num is None) + n_failed
     reordered = isinstance(input, list) and [r.melody_id for r in records] != [
-        str(p) if isinstance(p, os.PathLike) else p for p in input
+        str(p) for p in input
     ] and not _is_melody_list_input(input)
     if skipped or reordered:
         what = []

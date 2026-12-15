@@ -262,3 +262,37 @@ def test_tonality_features_of_an_empty_melody():
     assert features["key"] == "unknown"
     assert features["mean_tensile_strain"] == 0.0
     assert features["tonal_tension"]["tensile_strain"] == []
+
+
+# --- Review fixes -------------------------------------------------------------
+
+
+def test_chromatic_run_does_not_crash_tonality_features():
+    from melody_features.features import get_tonality_features
+
+    run = Melody.from_notes(
+        list(range(60, 72)), [i * 0.5 for i in range(12)], [i * 0.5 + 0.5 for i in range(12)]
+    )
+    assert get_tonality_features(run)["tonalness"] == 0.0
+
+
+def test_unknown_key_estimation_is_rejected():
+    import pytest
+
+    from melody_features.feature_definitions.tonality import _resolve_key_for_melody
+
+    melody = Melody.from_notes([60, 62, 64], [0, 0.5, 1], [0.5, 1, 1.5])
+    with pytest.raises(ValueError, match="key_estimation"):
+        _resolve_key_for_melody(melody, key_estimation="infer_if_necesary")
+
+
+@pytest.mark.parametrize("pitches", [[100, 121, 127], [0, 1, 0], [127, 126]])
+def test_temperley_likelihood_handles_the_whole_midi_range(pitches):
+    value = F.temperley_likelihood(pitches, log=True)
+    assert math.isfinite(value)
+
+
+@pytest.mark.parametrize("bad", [128, -1, 60.5])
+def test_temperley_likelihood_rejects_pitches_outside_midi(bad):
+    with pytest.raises(ValueError, match="0-127"):
+        F.temperley_likelihood([60, bad])
