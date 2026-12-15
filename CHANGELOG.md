@@ -135,7 +135,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - `temperley_likelihood` is deterministic: the central pitch is integrated
   over its prior instead of drawn at random. It still returns a probability;
   `log=True` returns the natural log-likelihood instead, which long melodies
-  need because their probability underflows to 0 (#38).
+  need because their probability underflows to 0 (#38). It covers the
+  whole MIDI range: pitches 120–127 raised an IndexError, and a pitch outside
+  0–127 or not a whole number now raises a ValueError.
 - Tonal tension reads a melody's own key signature (with the minor-key
   fifths from #13) instead of reading the MIDI file again, so melodies built
   in memory with a key signature use it too.

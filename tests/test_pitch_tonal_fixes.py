@@ -284,3 +284,15 @@ def test_unknown_key_estimation_is_rejected():
     melody = Melody.from_notes([60, 62, 64], [0, 0.5, 1], [0.5, 1, 1.5])
     with pytest.raises(ValueError, match="key_estimation"):
         _resolve_key_for_melody(melody, key_estimation="infer_if_necesary")
+
+
+@pytest.mark.parametrize("pitches", [[100, 121, 127], [0, 1, 0], [127, 126]])
+def test_temperley_likelihood_handles_the_whole_midi_range(pitches):
+    value = F.temperley_likelihood(pitches, log=True)
+    assert math.isfinite(value)
+
+
+@pytest.mark.parametrize("bad", [128, -1, 60.5])
+def test_temperley_likelihood_rejects_pitches_outside_midi(bad):
+    with pytest.raises(ValueError, match="0-127"):
+        F.temperley_likelihood([60, bad])
