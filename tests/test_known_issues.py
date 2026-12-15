@@ -98,31 +98,26 @@ def _idyom_rows(input_, run_patch):
 # --- Input: MIDI import and the Melody representation -----------------------
 
 
-@known_issue(11)
 @pytest.mark.parametrize("name", ["tempo_change_tpb480.mid", "tempo_change_tpb96.mid"])
 def test_11_imported_tempo_changes_are_in_seconds(name):
     changes = [(float(t), float(bpm)) for t, bpm in load_midi(FIXTURES / name).tempo_changes]
     assert changes == [(0.0, 120.0), (1.0, 60.0)]
 
 
-@known_issue(13)
 @pytest.mark.parametrize("name, fifths", [("minor_key_a.mid", 0), ("minor_key_c.mid", -3)])
 def test_13_minor_key_signatures_use_minor_fifths(name, fifths):
     assert extract_key_signatures_from_midi(str(FIXTURES / name))["fifths"] == fifths
 
 
-@known_issue(14)
 def test_14_imported_meter_proportion():
     melody = load_midi(FIXTURES / "meter_3_4.mid")
     assert F.proportion_of_time_in_first_meter(melody) == 1.0
 
 
-@known_issue(15)
 def test_15_constructor_time_signature():
     assert mel([60, 62], time_signature="6/8").meter == (6, 8)
 
 
-@known_issue(30)
 def test_30_batch_loading_keeps_tempo_override():
     from melody_features.pipeline.loading import _load_melody_data
 
@@ -135,7 +130,6 @@ def test_33_explicit_uppercase_path_loads():
     assert load_midi(FIXTURES / "upper_case.MIDI") is not None
 
 
-@known_issue(33, raises=FileNotFoundError)
 def test_33_directory_discovery_is_case_insensitive(tmp_path):
     shutil.copy(FIXTURES / "upper_case.MIDI", tmp_path)
     assert [Path(p).name for p in list_midi_files(str(tmp_path))] == ["upper_case.MIDI"]
@@ -150,13 +144,19 @@ def test_36_quarter_note_features_follow_the_tempo_map():
     assert call("npvi", melody) == pytest.approx(0.0)
 
 
-@known_issue(37)
-@pytest.mark.parametrize("name", ["multitrack_bass_first.mid", "multitrack_drums_first.mid"])
-def test_37_melody_track_is_chosen(name):
-    assert load_midi(FIXTURES / name).pitches == SCALE
+def test_37_drum_track_is_skipped():
+    assert load_midi(FIXTURES / "multitrack_drums_first.mid").pitches == SCALE
 
 
-@known_issue(37)
+def test_37_first_pitched_track_is_used_with_a_warning(caplog):
+    # D3: the first pitched, non-drum track; a warning names it and track=
+    # chooses another.
+    with caplog.at_level(logging.WARNING, logger="melody_features"):
+        melody = load_midi(FIXTURES / "multitrack_bass_first.mid")
+    assert melody.pitches == [36] * 4
+    assert "2 pitched tracks" in caplog.text
+
+
 def test_37_small_legato_overlaps_are_accepted():
     from melody_features.utils.validation import _check_is_monophonic
 
@@ -169,7 +169,6 @@ def test_37_real_polyphony_is_still_rejected():
     assert not _check_is_monophonic(load_midi(FIXTURES / "polyphonic.mid"))
 
 
-@known_issue(37, raises=DID_NOT_RAISE)
 @pytest.mark.parametrize(
     "pitches, starts, ends, tempo",
     [
@@ -183,7 +182,6 @@ def test_37_invalid_melodies_are_rejected(pitches, starts, ends, tempo):
         Melody.from_notes(pitches, starts, ends, tempo=tempo)
 
 
-@known_issue(38)
 def test_38_one_default_tempo():
     # 100 BPM in Melody, 120 BPM in _get_durations and time_to_ticks.
     assert Melody.from_notes([60, 62], [0, 0.5], [0.5, 1.0]).tempo == 120
