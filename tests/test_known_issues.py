@@ -135,7 +135,6 @@ def test_33_directory_discovery_is_case_insensitive(tmp_path):
     assert [Path(p).name for p in list_midi_files(str(tmp_path))] == ["upper_case.MIDI"]
 
 
-@known_issue(36)
 def test_36_quarter_note_features_follow_the_tempo_map():
     # Sixteen notated quarter notes: eight at 120 BPM, eight at 60 BPM.
     melody = load_midi(FIXTURES / "tempo_change.mid")
@@ -401,7 +400,6 @@ def test_26_compound_leaps_are_not_conjunct():
     assert F.longest_monotonic_conjunct_scalar_passage(melody) == 0
 
 
-@known_issue(27)
 def test_27_mean_tempo_stays_within_the_tempi_present():
     melody = Melody.from_notes(
         [60, 62], [0, 0.5], [0.5, 1], tempo=120, tempo_changes=[(0, 120), (10, 60)]
@@ -409,21 +407,18 @@ def test_27_mean_tempo_stays_within_the_tempi_present():
     assert 60 <= F.mean_tempo(melody) <= 120
 
 
-@known_issue(28)
 def test_28_syncopation_weights_decrease_from_strong_to_weak():
     melody = Melody.from_notes([60, 62], [0, 0.25], [0.125, 0.375], tempo=120)
     assert F.metric_hierarchy(melody) == [5, 3]
     assert F.syncopation(melody) == 0.0
 
 
-@known_issue(38)
 def test_38_no_phantom_rest_at_the_end():
     melody = mel(SCALE)
     assert call("complete_rests_fraction", melody) == 0
     assert call("longest_complete_rest", melody) == 0
 
 
-@known_issue(38)
 def test_38_syncopicity_of_on_beat_notes_is_zero():
     assert call("syncopicity", mel(SCALE)) == 0
 
