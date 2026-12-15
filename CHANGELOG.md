@@ -129,9 +129,23 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   Its global direction is the sign of last pitch minus first pitch, which is
   what the sum of gradients is up to rounding, so it no longer flips between
   platforms.
-- `pitch_entropy`, `interval_entropy` and `duration_entropy` are normalised
-  by log2 of FANTASTIC's alphabet sizes (24, 23 and 24), giving values
-  between 0 and 1 as in FANTASTIC.
+- Interpolation contour (FANTASTIC method): every turning point counts. The
+  R code ignored a melody's only turning point and any peak or trough whose
+  two neighbours share a pitch, so an arch such as 60 62 64 62 60 came out
+  flat. Each gradient is weighted by the exact duration of its segment,
+  instead of sampling 10 times a second and rounding, which made the
+  features depend on tempo and dropped segments under 0.05 seconds.
+  `gradient_std` is the duration-weighted standard deviation.
+- `pitch_entropy`, `interval_entropy` and `duration_entropy` are divided by
+  log2 of the number of notes (intervals), the largest entropy they can
+  have, so they run from 0 to 1 for a melody of any length. They were in
+  bits. FANTASTIC's fixed divisors (log2 of 24, 23 and 24) are used only
+  with `fantastic_parity=True`.
+- `half_duration_transitions` counts a note half or twice as long as the
+  one before, and `dotted_duration_transitions` one a third or three times
+  as long. Both used to count any ratio that rounds to 2 or 3, so a dotted
+  note followed by its plain value (1.5) was a "half" transition. Ratios are
+  compared up to rounding error, also for `equal_duration_transitions`.
 - `tonal_spike` is the largest key correlation divided by the sum of the
   positive correlations, as in FANTASTIC; it divided by the sum of all of
   them.
@@ -165,7 +179,7 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   to 23 notes only, summary features averaged over phrases, and the R code's
   lexical statistics. Checked against the R code on 29 reference
   melodies (`tests/fantastic_reference`). By default the documented
-  definitions are used over the whole melody. The R code's known bugs that parity reproduces
+  definitions are used over the whole melody, and none of the R code's bugs is copied. The R code's known bugs that parity reproduces
   (e.g. `modal_interval` and `modal_duration` are table positions, not
   values) are listed in the usage guide.
 - Corpus features `df_mean_entropy`, `df_mean_productivity`,

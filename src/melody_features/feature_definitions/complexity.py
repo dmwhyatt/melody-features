@@ -65,9 +65,19 @@ __all__ = [
 ]
 
 
-# FANTASTIC divides its entropies by log2 of the longest phrase it analyses
-# (`phr.length.limits[2]`, 24 notes; 23 intervals).
-FANTASTIC_ALPHABET_SIZE = 24
+def _normalised_entropy(values) -> float:
+    """Shannon entropy in bits divided by ``log2(n)``, n the number of values.
+
+    ``log2(n)`` is the largest entropy ``n`` values can have (every value
+    different), so the result runs from 0 (one value repeated) to 1 (no value
+    repeated). This generalises FANTASTIC's divisor, log2 of its longest
+    phrase (24 notes), to a sequence of any length; the m-type
+    ``mean_entropy`` is normalised the same way. Fewer than 2 values give 0.
+    """
+    n = len(values)
+    if n < 2:
+        return 0.0
+    return float(shannon_entropy(values)) / math.log2(n)
 
 
 @fantastic
@@ -76,9 +86,10 @@ FANTASTIC_ALPHABET_SIZE = 24
 def pitch_entropy(pitches: list[int]) -> float:
     """The normalised zeroth-order entropy of the pitch distribution.
 
-    The base-2 Shannon entropy of the pitches, divided by ``log2(24)``, as in
-    FANTASTIC (24 is its longest phrase, so the most distinct pitches a phrase
-    can hold).
+    The base-2 Shannon entropy of the pitches divided by ``log2(n)``, the
+    largest entropy ``n`` notes can have, so that it runs from 0 to 1.
+    FANTASTIC divides by ``log2(24)``, its longest phrase; that divisor is
+    used only with ``fantastic_parity=True``.
 
     Parameters
     ----------
@@ -90,7 +101,7 @@ def pitch_entropy(pitches: list[int]) -> float:
     float
         Normalised Shannon entropy of the pitch distribution
     """
-    return float(shannon_entropy(pitches)) / math.log2(FANTASTIC_ALPHABET_SIZE)
+    return _normalised_entropy(list(pitches))
 
 _KK_MAJ_PROFILE = np.array(
     [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
@@ -160,16 +171,16 @@ def interval_entropy(pitches: list[int]) -> float:
     -------
     float
         Shannon entropy of signed melodic intervals (in semitones), divided by
-        ``log2(23)`` as in FANTASTIC.
+        ``log2(n)`` for ``n`` intervals, so that it runs from 0 to 1.
+        FANTASTIC divides by ``log2(23)``; that divisor is used only with
+        ``fantastic_parity=True``.
 
     Note
     -----
     Uses signed intervals rather than absolute interval sizes,
     consistent with FANTASTIC implementation.
     """
-    return float(shannon_entropy(pitch_interval(pitches))) / math.log2(
-        FANTASTIC_ALPHABET_SIZE - 1
-    )
+    return _normalised_entropy(list(pitch_interval(pitches)))
 
 @fantastic
 @rhythm
@@ -184,7 +195,9 @@ def duration_entropy(
     """The normalised zeroth-order entropy of the duration distribution.
 
     The base-2 Shannon entropy of the note durations in quarter notes (under
-    the tempo map), divided by ``log2(24)`` as in FANTASTIC.
+    the tempo map), divided by ``log2(n)`` for ``n`` notes, so that it runs
+    from 0 to 1. FANTASTIC divides by ``log2(24)``; that divisor is used only
+    with ``fantastic_parity=True``.
 
     Parameters
     ----------
@@ -199,9 +212,7 @@ def duration_entropy(
         Normalised Shannon entropy of note durations
     """
     durations = _get_durations(starts, ends, tempo, tempo_changes)
-    if not durations:
-        return 0.0
-    return float(shannon_entropy(durations)) / math.log2(FANTASTIC_ALPHABET_SIZE)
+    return _normalised_entropy(list(durations))
 
 @midi_toolbox
 @rhythm

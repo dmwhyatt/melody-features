@@ -115,8 +115,8 @@ def get_interpolation_contour_features(
         Turning-point rule: `"fantastic"` (default; FANTASTIC's contour
         extrema) or `"amads"` (reversals after removing repeated notes).
     parity : bool, optional
-        Take the global direction from the rounded gradient samples, as the
-        FANTASTIC R code does.
+        Reproduce the FANTASTIC R code's turning points and rounded gradient
+        samples (see :class:`InterpolationContour`).
 
     Returns
     -------

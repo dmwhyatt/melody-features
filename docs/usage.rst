@@ -776,8 +776,9 @@ published FANTASTIC results, not as a better set of features.
 
    Parity reproduces the R code's bugs and quirks along with its results.
    Several values under ``fantastic_parity=True`` do not mean what their
-   names say. Read the list below before analysing them; with the default
-   (``fantastic_parity=False``) none of these apply.
+   names say. Read the list below before analysing them. The default
+   (``fantastic_parity=False``) copies none of them: it follows the
+   documented definitions and fixes each of these bugs.
 
 What changes under parity:
 
@@ -811,9 +812,13 @@ Known bugs and quirks of the R code that parity reproduces:
   ``tonal_spike`` and ``mode``.
 * **Entropies use a fixed divisor.** ``pitch_entropy``, ``interval_entropy``
   and ``duration_entropy`` are divided by log2 of 24, 23 and 24 (the phrase
-  length limit), not by log2 of the number of possible values.
+  length limit), whatever the length of the phrase. By default they are
+  divided by log2 of the number of notes (intervals), the largest entropy
+  that many values can have, so they run from 0 to 1.
 * **Interpolation contour.** A single interior turning point is ignored
-  (the R code counts the first note as a candidate and needs more than 2).
+  (the R code counts the first note as a candidate and needs more than 2),
+  and so is a peak or trough whose two neighbours share a pitch, so an arch
+  such as 60 62 64 62 60 comes out flat.
   Gradients are weighted by ``round(10 * seconds)``, so the features depend
   on tempo and a segment shorter than 0.05 seconds is dropped. The global
   direction is the sign of a sum of gradients; where the exact sum is 0,

@@ -1,5 +1,6 @@
 """Timing feature definitions."""
 
+import math
 from functools import lru_cache
 from typing import List, Optional
 
@@ -3374,6 +3375,11 @@ def _duration_ratios(
     return get_duration_ratios([0.0] * len(durations), durations)
 
 
+def _is_ratio(ratio: float, target: float) -> bool:
+    """Whether a duration ratio equals ``target``, up to rounding error."""
+    return math.isclose(ratio, target, rel_tol=1e-6)
+
+
 @fantastic
 @rhythm
 @timing
@@ -3407,7 +3413,7 @@ def equal_duration_transitions(starts: list[float], ends: list[float], tempo: fl
         return 0.0
 
     # Count ratios that equal 1.0 (equal durations)
-    equal_count = sum(1 for ratio in ratios if ratio == 1.0)
+    equal_count = sum(1 for ratio in ratios if _is_ratio(ratio, 1.0))
 
     return equal_count / len(ratios)
 
@@ -3442,11 +3448,11 @@ def half_duration_transitions(starts: list[float], ends: list[float], tempo: flo
     if not ratios:
         return 0.0
 
-    # Count ratios that equal 0.5 or round to 2
-    half_count = sum(1 for ratio in ratios if ratio == 0.5)
-    double_count = sum(1 for ratio in ratios if round(ratio) == 2)
-
-    return (half_count + double_count) / len(ratios)
+    # A note half or twice as long as the one before. FANTASTIC also counts
+    # any ratio that rounds to 2 (1.5, a dotted note and its plain value,
+    # included); that is reproduced only under fantastic_parity.
+    count = sum(1 for ratio in ratios if _is_ratio(ratio, 0.5) or _is_ratio(ratio, 2.0))
+    return count / len(ratios)
 
 @fantastic
 @rhythm
@@ -3479,11 +3485,12 @@ def dotted_duration_transitions(starts: list[float], ends: list[float], tempo: f
     if not ratios:
         return 0.0
 
-    # Count ratios that equal 1/3 or round to 3
-    one_third_count = sum(1 for ratio in ratios if abs(ratio - (1/3)) < 1e-10)
-    triple_count = sum(1 for ratio in ratios if round(ratio) == 3)
-
-    return (one_third_count + triple_count) / len(ratios)
+    # A note a third or three times as long as the one before (a dotted
+    # note and the note that completes it). FANTASTIC counts any ratio that
+    # rounds to 3 and, after rounding to 2 decimals, never 1/3; that is
+    # reproduced only under fantastic_parity.
+    count = sum(1 for ratio in ratios if _is_ratio(ratio, 1 / 3) or _is_ratio(ratio, 3.0))
+    return count / len(ratios)
 
 @jsymbolic
 @rhythm
