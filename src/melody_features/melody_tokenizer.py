@@ -299,11 +299,17 @@ def _pitch_tokens_from_tuple(pitches: tuple[int, ...]) -> np.ndarray:
 
 @lru_cache(maxsize=_MUST_TOKENIZER_CACHE_SIZE)
 def _duration_tokens_from_tuple(
-    starts: tuple[float, ...], ends: tuple[float, ...], tempo: float
+    starts: tuple[float, ...],
+    ends: tuple[float, ...],
+    tempo: float,
+    tempo_changes: Optional[tuple[tuple[float, float], ...]] = None,
 ) -> tuple[float, ...]:
-    """Cached beat-duration tokens (MUST `ddist*` convention) for a melody."""
+    """Cached beat-duration tokens (MUST `ddist*` convention) for a melody.
+
+    Durations are in quarter notes under the tempo map (#36).
+    """
     durations = np.asarray(
-        _get_durations(list(starts), list(ends), tempo),
+        _get_durations(list(starts), list(ends), tempo, tempo_changes),
         dtype=float,
     )
     if durations.size == 0:
@@ -425,6 +431,7 @@ class MustTokenizer(MelodyTokenizer):
             tuple(float(s) for s in melody.starts),
             tuple(float(e) for e in melody.ends),
             float(melody.tempo),
+            tuple((float(t), float(bpm)) for t, bpm in getattr(melody, "tempo_changes", None) or ()),
         )
 
     @staticmethod

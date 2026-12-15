@@ -72,11 +72,42 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   features it used to drop (#18).
 - `to_long_format(..., metadata=...)` accepts a metadata table without a
   `family` column (#29).
+- Quarter-note timing features follow the tempo map (#36): the rhythmic
+  value, duration, run-length and offset features, `durdist1`/`durdist2`,
+  `npvi`, the duration-transition features, the MUST duration tokens
+  (`ddist*`), the complete-rest features, the beat histogram,
+  `note_density_per_quarter_note` (and its variability) and `syncopicity`.
+  They used the first tempo for the whole file. Functions that take
+  `starts, ends, tempo` accept `tempo_changes=`; the pipeline passes it.
+  Durations measured through a tempo change are rounded to 1e-9 quarter
+  notes, so notes of equal length still count as equal. Tempo changes at the
+  same time keep the last one.
+- `mean_tempo` and `tempo_variability` weight each tempo by how long it is in
+  force between the first onset and the last offset. A tempo change after the
+  last note gave impossible means, e.g. 660 BPM from 120 and 60 BPM (#27).
+- `syncopation` follows Longuet-Higgins and Lee: a note followed, before the
+  next onset, by a rest or its own continuation on a stronger metrical
+  position. The weights were reversed, and the position checked was the next
+  note's onset rather than the rest (#28). Notes off the 32nd-note grid
+  (triplets, unquantised timing) have no metrical level and are not counted.
+- Complete-rest features no longer add a quarter-note rest after the last
+  note. The passage runs to the file's stored length, which includes any
+  trailing silence (as jSymbolic measures it), or to the last offset for
+  melodies built in memory (#38). Rests are read from the note spans instead
+  of a per-tick mask (#41).
+- `syncopicity` no longer counts the last note as syncopated regardless of
+  its length (#38).
+- The beat histogram's autocorrelation is computed exactly, so tied bins are
+  exactly equal and the strongest-pulse features pick the lowest tied BPM on
+  every platform, as jSymbolic does; floating-point noise used to pick
+  different bins on different machines (e.g. 40 or 60 BPM), and turned
+  "no second pulse" into strength ratios around 10^14. A one-note melody's
+  beat-histogram features are 0.
 
 ### Added
 
 - `Melody.beat_starts` and `Melody.beat_ends`: note positions in quarter
-  notes, following the tempo map (#36). Features do not use them yet.
+  notes, following the tempo map (#36).
 - `get_all_features(n_jobs=...)`: number of worker processes (default: one
   per core). With one worker, or one melody, no pool is started. The global
   multiprocessing start method is no longer changed (#41).
