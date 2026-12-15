@@ -16,8 +16,8 @@ def test_python_environment():
     # Basic environment checks
     assert sys.version_info >= (
         3,
-        9,
-    ), f"Python version {sys.version} is too old. Need 3.9+"
+        10,
+    ), f"Python version {sys.version} is too old. Need 3.10+"
     assert sys.executable is not None, "Python executable not found"
     assert len(sys.path) > 0, "Python path is empty"
 

@@ -199,7 +199,7 @@ def _distribution_failures(
             continue
         actual_weight = actual[key]
         tolerance = 1e-10 if expected_weight == 0.0 else abs(expected_weight) * 0.01
-        if abs(expected_weight - actual_weight) >= tolerance:
+        if not _values_match(expected_weight, actual_weight, tolerance):
             failures.append(
                 f"{feature_name}[{key}]: expected {expected_weight}, "
                 f"got {actual_weight}, diff {abs(expected_weight - actual_weight):.6g}, "

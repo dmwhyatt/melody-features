@@ -6,40 +6,86 @@ on:
   pull_request:
     branches: [ main, develop ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    # Pinned: ubuntu-latest is Ubuntu 26.04, which has no Python 3.9 build.
-    runs-on: ubuntu-24.04
+    name: Python ${{ matrix.python-version }} (${{ matrix.os }})
+    # Pinned: ubuntu-latest is Ubuntu 26.04.
+    runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
-    
+        os: [ubuntu-24.04]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+
     steps:
-    - uses: actions/checkout@v4
-    
+    - uses: actions/checkout@v5
+
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
-    
-    - name: Cache pip dependencies
-      uses: actions/cache@v3
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ matrix.python-version }}-${{ hashFiles('**/requirements.txt') }}
-        restore-keys: |
-          ${{ runner.os }}-pip-${{ matrix.python-version }}-
-          ${{ runner.os }}-pip-
-    
-    - name: Install dependencies
+        cache: pip
+        cache-dependency-path: pyproject.toml
+
+    - name: Install package and test dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install setuptools
-        pip install -e .
-        pip install pytest pytest-cov
-    
+        pip install -e ".[dev]"
+
+    # Settings come from pytest.ini: the tests, the doctests in src, and
+    # coverage. The coverage threshold is checked on one job only.
     - name: Run tests
+      run: python -m pytest
+
+    - name: Check coverage threshold
+      if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12'
+      run: python -m coverage report --fail-under=70 > /dev/null
+
+    - name: Upload coverage to Codecov
+      if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12'
+      uses: codecov/codecov-action@v5
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+
+    - name: Upload coverage report
+      if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12'
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-report
+        path: htmlcov/
+        retention-days: 30
+
+  docs:
+    name: Documentation build
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+        cache: pip
+        cache-dependency-path: |
+          pyproject.toml
+          docs/requirements.txt
+
+    - name: Install package and docs dependencies
       run: |
-        python -m pytest tests/ --doctest-modules -o addopts=
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+        pip install -r docs/requirements.txt
+
+    # Same builder as deploy-docs.yml, so a PR cannot break the deployed site.
+    - name: Build Sphinx documentation
+      run: sphinx-build -b dirhtml docs docs/_build/dirhtml
+
+    # test_docs.py skips its build checks when Sphinx is missing.
+    - name: Run documentation tests
+      run: python -m pytest tests/test_docs.py -o addopts="--import-mode=importlib"

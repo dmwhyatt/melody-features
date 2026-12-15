@@ -7,7 +7,7 @@ authors = [
 ]
 description = "A Python package for computing tonnes of melodic features found in computational musicology literature."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "jupyter",
     "matplotlib",
@@ -33,6 +33,13 @@ classifiers = [
 ]
 license = "MIT"
 license-files = ["LICEN[CS]E*"]
+
+[project.optional-dependencies]
+dev = [
+    "hypothesis>=6.100",
+    "pytest>=8.0.0",
+    "pytest-cov>=4.0.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/dmwhyatt/melody-features"
