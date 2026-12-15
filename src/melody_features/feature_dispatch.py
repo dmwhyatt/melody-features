@@ -17,7 +17,26 @@ def invoke_feature(
     """Call a feature function, binding melody fields by parameter name."""
     sig = inspect.signature(func)
     if "melody" in sig.parameters:
-        return func(melody)
+        # Options are bound by name as well, so that a feature taking a
+        # Melody still receives the caller's phrase_gap, max_ngram_order and
+        # corpus_stats (#18). An option the caller did not give is left to the
+        # function's own default, or given the pipeline default if required.
+        kwargs = {"melody": melody}
+        defaults = {
+            "ppqn": 480,
+            "corpus_stats": None,
+            "phrase_gap": 1.5,
+            "max_ngram_order": default_max_ngram_order,
+        }
+        for name, default in defaults.items():
+            param = sig.parameters.get(name)
+            if param is None:
+                continue
+            if name in extra:
+                kwargs[name] = extra[name]
+            elif param.default is inspect.Parameter.empty:
+                kwargs[name] = default
+        return func(**kwargs)
 
     kwargs = {}
     if "pitches" in sig.parameters:

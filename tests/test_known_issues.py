@@ -190,7 +190,6 @@ def test_38_one_default_tempo():
 # --- Pipeline: row identity and batch handling ------------------------------
 
 
-@known_issue(12)
 def test_12_idyom_scores_follow_caller_order(tmp_path):
     a, b = tmp_path / "a.mid", tmp_path / "b.mid"
     write_midi(a, [60])
@@ -207,7 +206,6 @@ def test_12_idyom_scores_follow_caller_order(tmp_path):
     assert sorted(rows) == [("a.mid", 60), ("b.mid", 72)]
 
 
-@known_issue(12)
 def test_12_skipped_file_does_not_shift_idyom_scores(tmp_path):
     # A polyphonic file in the middle of a directory is skipped by the
     # feature pipeline but still sent to IDyOM.
@@ -227,7 +225,6 @@ def test_12_skipped_file_does_not_shift_idyom_scores(tmp_path):
     assert rows == [("a.mid", 60), ("c.mid", 72)]
 
 
-@known_issue(16)
 def test_16_key_signature_rewrite_keeps_note_timing(tmp_path):
     from melody_features.idyom.runners import create_temp_midi_with_key_signature
 
@@ -242,37 +239,33 @@ def test_16_key_signature_rewrite_keeps_note_timing(tmp_path):
     assert load_midi(dest / "a.mid").starts == before
 
 
-@known_issue(17)
 def test_17_parallel_fallback_does_not_duplicate_rows():
-    from melody_features.pipeline.processing import _process_melodies_parallel
-    from melody_features.pipeline.timing import _init_timing_stats
+    from melody_features.pipeline.processing import _process_melodies
 
-    data = [{"ID": "a", "melody_num": 1}, {"ID": "b", "melody_num": 2}]
     a = ("a", {"pitch_features": {"x": 1}}, {"total": 0.1})
     b = ("b", {"pitch_features": {"x": 2}}, {"total": 0.1})
+    calls = []
 
-    def partial_failure(*args, **kwargs):
-        yield a
+    def process(args):
+        calls.append(args)
+        return {"a": a, "b": b}[args]
+
+    def partial_failure(func, items, **kwargs):
+        yield func(items[0])
         raise RuntimeError("worker failed after first result")
 
-    # One melody raising in a worker is enough to trigger this in real use
-    # (one_note.mid does, via #21), but how many rows are duplicated then
-    # depends on timing, so the failure is injected here.
-    with patch("multiprocessing.Pool") as pool, patch("multiprocessing.set_start_method"), patch(
-        "melody_features.pipeline.processing.process_melody", side_effect=[a, b]
+    # One melody raising in a worker was enough to trigger this in real use
+    # (one_note.mid did, via #21), but how many rows were duplicated then
+    # depended on timing, so the pool failure is injected here.
+    with patch("melody_features.pipeline.processing._make_pool") as pool, patch(
+        "melody_features.pipeline.processing.process_melody", side_effect=process
     ):
         pool.return_value.__enter__.return_value.imap_unordered.side_effect = partial_failure
-        rows = _process_melodies_parallel(
-            [1, 2],
-            ["melody_num", "melody_id", "pitch_features.x"],
-            data,
-            {},
-            _init_timing_stats(),
-        )
-    assert [row[1] for row in rows] == ["a", "b"]
+        results, errors = _process_melodies([(1, "a"), (2, "b")], n_jobs=2)
+    assert results == {1: a, 2: b} and errors == {}
+    assert calls == ["a", "b"]  # the finished melody is not processed again
 
 
-@known_issue(18)
 def test_18_collectors_pass_options_through():
     melody = mel([60, 62, 64])
     assert isinstance(F.get_mtype_features(melody, phrase_gap=1.5, max_ngram_order=5), dict)
@@ -280,7 +273,6 @@ def test_18_collectors_pass_options_through():
     assert "get_mtype_features" in collected
 
 
-@known_issue(21, raises=ZeroDivisionError)
 def test_21_one_note_melody_does_not_abort_batch():
     from melody_features.pipeline.config import _setup_default_config
 
@@ -292,7 +284,6 @@ def test_21_one_note_melody_does_not_abort_batch():
     assert set(result["melody_id"]) == {"one", "three"}
 
 
-@known_issue(39, raises=IndexError)
 def test_39_empty_first_melody_does_not_abort_batch():
     empty = Melody.from_notes([], [], [], melody_id="e")
     ok = Melody.from_notes([60, 62, 64], [0, 0.5, 1], [0.5, 1, 1.5], melody_id="ok")
@@ -300,18 +291,16 @@ def test_39_empty_first_melody_does_not_abort_batch():
     assert "ok" in set(result["melody_id"])
 
 
-@known_issue(22)
 def test_22_duplicate_ids_keep_distinct_rows():
-    from melody_features.pipeline.loading import _load_melody_data
-    from melody_features.pipeline.processing import _melody_id_to_num_map
+    melodies = [
+        Melody.from_notes([pitch, pitch + 2, pitch + 4], [0, 0.5, 1], [0.5, 1, 1.5], melody_id="same")
+        for pitch in (60, 72)
+    ]
+    result = F.get_all_features(melodies, skip_idyom=True, log_level=logging.CRITICAL, n_jobs=1)
+    assert result["melody_num"].tolist() == [1, 2]
+    assert result["absolute_pitch.mean_pitch"].tolist() == [62, 74]
 
-    melodies = [Melody.from_notes([pitch], [0], [1], melody_id="same") for pitch in (60, 72)]
-    data = _load_melody_data(melodies)
-    lookup = _melody_id_to_num_map(data)
-    assert [lookup[item["ID"]] for item in data] == [1, 2]
 
-
-@known_issue(29, raises=KeyError)
 def test_29_custom_metadata_without_family():
     import pandas as pd
 

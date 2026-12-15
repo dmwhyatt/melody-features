@@ -85,6 +85,12 @@ class InterpolationContour:
         self.times = times
         self.pitches = pitches
         self.method = method
+        self._degenerate = len(pitches) < 2
+        if self._degenerate:
+            # No gradient without two notes (#21, #39): the numeric features
+            # are NaN, and global_direction and class_label are None.
+            self.contour = [float("nan")]
+            return
         self.contour = self.calculate_interpolation_contour(pitches, times, method)
 
     @staticmethod
@@ -287,6 +293,8 @@ class InterpolationContour:
         >>> ic.global_direction
         -1
         """
+        if self._degenerate:
+            return None
         return int(np.sign(sum(self.contour)))
 
     @property
@@ -361,6 +369,8 @@ class InterpolationContour:
         0.0
         """
         # Handle edge case where there's only one gradient value
+        if self._degenerate:
+            return float("nan")
         if len(self.contour) < 2:
             return 0.0
         return float(np.std(self.contour, ddof=1))
@@ -404,6 +414,8 @@ class InterpolationContour:
         >>> ic.direction_changes
         0.0
         """
+        if self._degenerate:
+            return float("nan")
         # Convert contour to numpy array for element-wise multiplication
         contour_array = np.array(self.contour)
         # Calculate products of consecutive gradients
@@ -468,6 +480,8 @@ class InterpolationContour:
         >>> ic.class_label
         'cccc'
         """
+        if self._degenerate:
+            return None
         # Sample the contour at 4 equally spaced points
         # Get 4 equally spaced indices
         n = len(self.contour)

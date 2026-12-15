@@ -42,11 +42,60 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   changes at negative or non-finite times and malformed time signatures
   (#37).
 - The default tempo is 120 BPM everywhere; `Melody` used 100 (#38).
+- IDyOM scores are joined to melodies by `melody_num`, which every input is
+  given once when it is read. A list of paths in an order other than sorted,
+  or a skipped (e.g. polyphonic or unreadable) file in a directory, gave
+  later melodies another melody's IDyOM score (#12). IDyOM is now run only
+  on the melodies the feature pipeline analyses, and also for JSON input,
+  which used to get no IDyOM columns; pass `skip_idyom=True` to leave them
+  out.
+- Melodies with the same `melody_id` keep separate rows and numbers; the
+  second one used to take over the first one's `melody_num` (#22). With
+  `one_row_per_input=True`, a melody without an ID is named by its position
+  among all inputs, so a skipped and a kept melody cannot share a name. A
+  JSON melody without an `ID` is analysed under its `melody_N` name instead
+  of failing.
+- Inferring a key for IDyOM (`key_estimation="always_infer"`, or
+  `"infer_if_necessary"` for a file without a key signature) no longer moves
+  later notes: the time of a removed key signature is kept (#16).
+- If the worker pool fails, only melodies that have not finished are
+  processed again, so no row is duplicated (#17). A melody that raises in a
+  worker is logged and skipped without stopping the pool.
+- A one-note or empty melody no longer stops the whole batch (#21, #39).
+  Its numeric interpolation-contour features are NaN and its contour class
+  label and global direction are None (fewer than two notes); other
+  features are computed as for any melody. A bad `n_jobs` is reported
+  before any melody is loaded.
+- Feature collectors pass `phrase_gap`, `max_ngram_order` and
+  `corpus_stats` to features that take a `Melody`, so
+  `get_fantastic_features` includes `get_mtype_features` and the corpus
+  features it used to drop (#18).
+- `to_long_format(..., metadata=...)` accepts a metadata table without a
+  `family` column (#29).
 
 ### Added
 
 - `Melody.beat_starts` and `Melody.beat_ends`: note positions in quarter
   notes, following the tempo map (#36). Features do not use them yet.
+- `get_all_features(n_jobs=...)`: number of worker processes (default: one
+  per core). With one worker, or one melody, no pool is started. The global
+  multiprocessing start method is no longer changed (#41).
+- Output options for 1.4.0, off by default; each becomes the default in
+  2.0.0, and a `FutureWarning` is raised when the old default changed the
+  result (#39):
+  - `nan_for_undefined=True`: values a melody has no result for are NaN
+    instead of 0.0 or None. Features' own sentinel values follow in later
+    changes.
+  - `one_row_per_input=True`: one row per input, in the order given (a
+    directory is naturally sorted), with a `status` column (`ok`,
+    `skipped_polyphonic`, `skipped_not_midi`, `load_failed`,
+    `extraction_failed`).
+  - `return_empty_dataframe=True`: an empty DataFrame instead of None when
+    nothing can be analysed.
+  - `scalars_only=True`: leave out dict, list and array columns.
+- Output columns are the union of the features any melody returned, so a
+  melody that fails no longer decides the columns, and the first melody is
+  no longer computed twice (#21, #41).
 
 ### Changed
 

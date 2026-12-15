@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from tqdm import tqdm
 
@@ -20,9 +20,29 @@ def _features_module():
     return features_module
 
 
-def _melody_id_to_num_map(melody_data_list: List[dict]) -> Dict[str, object]:
-    """Map melody ID strings to melody_num for IDyOM and export lookups."""
-    return {str(m["ID"]): m.get("melody_num") for m in melody_data_list}
+FEATURE_CATEGORIES = (
+    "pitch_features",
+    "pitch_class_features",
+    "interval_features",
+    "contour_features",
+    "rhythm_features",
+    "tonality_features",
+    "metre_features",
+    "expectation_features",
+    "complexity_features",
+    "corpus_features",
+)
+"""Output column groups, in column order. IDyOM columns follow them."""
+
+
+def _idyom_value(idyom_results_dict, header, melody_num, fill):
+    prefix, feature_name = header.split(".", 1)
+    idyom_name = prefix[len("idyom_") : -len("_features")]
+    return (
+        idyom_results_dict.get(idyom_name, {})
+        .get(str(melody_num), {})
+        .get(feature_name, fill)
+    )
 
 
 def _build_feature_row(
@@ -31,43 +51,57 @@ def _build_feature_row(
     melody_features: Dict,
     headers: List[str],
     idyom_results_dict: Dict[str, dict],
+    fill: object = 0.0,
 ) -> List:
-    """Build one CSV row from computed features and IDyOM batch results."""
+    """Build one output row from computed features and IDyOM batch results.
+
+    IDyOM results are keyed by `str(melody_num)`. `fill` is used for a
+    feature the melody has no value for (0.0 in 1.3.4; NaN with
+    ``nan_for_undefined=True``).
+    """
     row = [melody_num, melody_id]
     for header in headers[2:]:
         if header.startswith("idyom_"):
-            prefix, feature_name = header.split(".", 1)
-            idyom_name = prefix[len("idyom_") : -len("_features")]
-            value = (
-                idyom_results_dict.get(idyom_name, {})
-                .get(str(melody_num), {})
-                .get(feature_name, 0.0)
-            )
-            row.append(value)
+            row.append(_idyom_value(idyom_results_dict, header, melody_num, fill))
         else:
             category, feature_name = header.split(".", 1)
-            value = melody_features.get(category, {}).get(feature_name, 0.0)
-            row.append(value)
+            row.append(melody_features.get(category, {}).get(feature_name, fill))
     return row
 
 
-def _record_timing_result(
-    result: Tuple,
-    headers: List[str],
-    id_to_num: Dict[str, object],
+def _build_headers(
+    feature_results: Iterable[Dict],
     idyom_results_dict: Dict[str, dict],
-    all_features: List[List],
-    timing_stats: Dict[str, List[float]],
-) -> None:
-    """Append one melody result row and timing samples."""
-    melody_id, melody_features, timings = result
-    melody_num = id_to_num.get(str(melody_id))
-    row = _build_feature_row(
-        melody_num, melody_id, melody_features, headers, idyom_results_dict
-    )
-    all_features.append(row)
-    for category, duration in timings.items():
-        timing_stats[category].append(duration)
+) -> List[str]:
+    """Return the output columns for a batch.
+
+    Columns are grouped by feature category in a fixed order. Within a
+    category they are the union of the features any melody returned, in the
+    order the features were first seen, so a melody that fails (or returns
+    fewer values) does not decide the columns for the batch (#21, #39), and
+    no melody is computed twice to find them (#41).
+    """
+    seen: Dict[str, Dict[str, None]] = {}
+    for melody_features in feature_results:
+        for category, features in melody_features.items():
+            if isinstance(features, dict):
+                seen.setdefault(category, {}).update(dict.fromkeys(features))
+
+    headers = ["melody_num", "melody_id"]
+    categories = [c for c in FEATURE_CATEGORIES if c in seen]
+    categories += [c for c in seen if c not in FEATURE_CATEGORIES]
+    for category in categories:
+        headers.extend(f"{category}.{name}" for name in seen[category])
+
+    for idyom_name, idyom_results in idyom_results_dict.items():
+        names: Dict[str, None] = {}
+        for melody_result in (idyom_results or {}).values():
+            names.update(dict.fromkeys(melody_result))
+        if not names:
+            names = {"mean_information_content": None}
+        headers.extend(f"idyom_{idyom_name}_features.{name}" for name in names)
+
+    return headers
 
 
 def process_melody(args):
@@ -161,95 +195,98 @@ def process_melody(args):
     return melody_data["ID"], melody_features, timings
 
 
-def _setup_parallel_processing(
-    melody_data_list: List[dict],
+def _melody_args(
+    melody_data: dict,
     corpus_stats: Optional[dict],
-    idyom_results_dict: Dict[str, dict],
     config: Config,
-) -> Tuple[List[str], List, Dict[str, List[float]]]:
-    """Set up parallel processing arguments and headers."""
-    suppress_common_melody_warnings()
-    features_module = _features_module()
+) -> tuple:
+    """Arguments for :func:`process_melody` for one melody."""
+    return (
+        melody_data,
+        corpus_stats,
+        None,  # unused; IDyOM results are joined after processing
+        config.fantastic.phrase_gap,
+        config.fantastic.max_ngram_order,
+        config.key_estimation,
+    )
 
+
+def _process_numbered(item: Tuple[int, tuple]) -> Tuple[int, Optional[tuple], Optional[str]]:
+    """Worker entry point: process one melody, keeping its `melody_num`.
+
+    Errors are returned rather than raised, so that one melody that fails
+    does not stop the pool (#17, #21).
+    """
+    melody_num, args = item
+    try:
+        return melody_num, process_melody(args), None
+    except Exception as e:  # reported per melody by the caller
+        return melody_num, None, f"{type(e).__name__}: {e}"
+
+
+def _resolve_n_jobs(n_jobs: Optional[int], n_melodies: int) -> int:
+    """Number of worker processes to use: `n_jobs`, capped at `n_melodies`.
+
+    None or -1 means one per CPU core; other negative values count back from
+    that, as in joblib (-2 is all cores but one).
+    """
     from multiprocessing import cpu_count
 
-    mel = Melody(melody_data_list[0])
-    first_features = {
-        "pitch_features": features_module.get_pitch_features(mel),
-        "pitch_class_features": features_module.get_pitch_class_features(mel),
-        "interval_features": features_module.get_interval_features(mel),
-        "contour_features": features_module.get_contour_features(mel),
-        "rhythm_features": features_module.get_rhythm_features(mel),
-        "tonality_features": features_module.get_tonality_features(
-            mel, key_estimation=config.key_estimation
-        ),
-        "metre_features": features_module.get_metre_features(mel),
-        "expectation_features": features_module.get_expectation_features(mel),
-        "complexity_features": features_module.get_complexity_feature_bundle(
-            mel,
-            phrase_gap=config.fantastic.phrase_gap,
-            max_ngram_order=config.fantastic.max_ngram_order,
-        ),
-    }
+    if n_jobs is None:
+        n_jobs = -1
+    if not isinstance(n_jobs, int) or isinstance(n_jobs, bool) or n_jobs == 0:
+        raise ValueError(f"n_jobs must be a non-zero integer or None, got {n_jobs!r}")
+    if n_jobs < 0:
+        n_jobs = max(1, cpu_count() + 1 + n_jobs)
+    return max(1, min(n_jobs, n_melodies))
 
-    if corpus_stats:
-        first_features["corpus_features"] = features_module.get_corpus_features(
-            mel,
-            corpus_stats,
-            phrase_gap=config.fantastic.phrase_gap,
-            max_ngram_order=config.fantastic.max_ngram_order,
-        )
 
-    for idyom_name, idyom_results in idyom_results_dict.items():
-        if idyom_results:
-            sample_id = next(iter(idyom_results))
-            for feature in idyom_results[sample_id].keys():
-                first_features[f"idyom_{idyom_name}_features.{feature}"] = None
-        else:
-            first_features[f"idyom_{idyom_name}_features.mean_information_content"] = None
+def _make_pool(n_workers: int):
+    """Create a worker pool without changing the global start method (#41).
 
-    headers = ["melody_num", "melody_id"]
-    for category, features in first_features.items():
-        if isinstance(features, dict):
-            headers.extend(f"{category}.{feature}" for feature in features.keys())
-        elif features is None:
-            headers.append(category)
+    Uses the ``fork`` start method where the platform has it, as 1.3.4 did,
+    so that scripts without an ``if __name__ == "__main__"`` guard keep
+    working; otherwise the platform default.
+    """
+    import multiprocessing as mp
 
+    if "fork" in mp.get_all_start_methods():
+        context = mp.get_context("fork")
+    else:
+        context = mp.get_context()
+    return context.Pool(n_workers)
+
+
+def _process_melodies(
+    melody_args: List[Tuple[int, tuple]],
+    n_jobs: Optional[int] = None,
+) -> Tuple[Dict[int, tuple], Dict[int, str]]:
+    """Process melodies, in parallel where worthwhile.
+
+    Parameters
+    ----------
+    melody_args : list of (melody_num, args)
+        One work item per melody; `args` is passed to :func:`process_melody`.
+    n_jobs : int, optional
+        Worker processes; see :func:`_resolve_n_jobs`. With one worker, or
+        one melody, no pool is started.
+
+    Returns
+    -------
+    results : dict
+        `melody_num` -> :func:`process_melody` result, for melodies that
+        succeeded.
+    errors : dict
+        `melody_num` -> error message, for melodies that raised.
+
+    If the pool itself fails, the melodies that have not finished are
+    processed sequentially; finished melodies are kept and not repeated (#17).
+    """
     logger = logging.getLogger("melody_features")
-    logger.info("Starting parallel processing...")
-    n_cores = cpu_count()
-    logger.info(f"Using {n_cores} CPU cores")
-
-    melody_args = [
-        (
-            melody_data,
-            corpus_stats,
-            idyom_results_dict,
-            config.fantastic.phrase_gap,
-            config.fantastic.max_ngram_order,
-            config.key_estimation,
-        )
-        for melody_data in melody_data_list
-    ]
-
-    timing_stats = _init_timing_stats()
-
-    return headers, melody_args, timing_stats
-
-
-def _process_melodies_parallel(
-    melody_args: List,
-    headers: List[str],
-    melody_data_list: List[dict],
-    idyom_results_dict: Dict[str, dict],
-    timing_stats: Dict[str, List[float]],
-) -> List[List]:
-    """Process melodies in parallel and collect results."""
-    all_features = []
-    id_to_num = _melody_id_to_num_map(melody_data_list)
+    results: Dict[int, tuple] = {}
+    errors: Dict[int, str] = {}
     n_melodies = len(melody_args)
     tqdm_kwargs = {
-        "total": n_melodies,
         "unit": "melody",
         "dynamic_ncols": True,
         "mininterval": 0.1,
@@ -257,72 +294,39 @@ def _process_melodies_parallel(
         "smoothing": 0.3,
         "bar_format": "{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]",
     }
-    logger = logging.getLogger("melody_features")
 
-    try:
-        from multiprocessing import Pool, cpu_count
-        import multiprocessing as mp
+    def record(outcome):
+        melody_num, result, error = outcome
+        if error is None:
+            results[melody_num] = result
+        else:
+            logger.error("Error processing melody %s: %s", melody_num, error)
+            errors[melody_num] = error
 
+    n_workers = _resolve_n_jobs(n_jobs, n_melodies) if n_melodies else 1
+    if n_workers > 1:
+        # Small chunks keep the progress bar moving; imap_unordered avoids
+        # waiting on one slow chunk. Rows are put in melody_num order later.
+        chunk_size = max(1, min(4, n_melodies // (n_workers * 16)))
+        logger.info("Processing melodies in parallel with %s workers", n_workers)
         try:
-            mp.set_start_method("fork", force=True)
-        except RuntimeError:
-            pass
+            with _make_pool(n_workers) as pool:
+                outcomes = pool.imap_unordered(_process_numbered, melody_args, chunksize=chunk_size)
+                for outcome in tqdm(
+                    outcomes, desc="Processing melodies", total=n_melodies, **tqdm_kwargs
+                ):
+                    record(outcome)
+        except Exception as e:
+            logger.warning(
+                "Parallel processing failed (%s); processing the %s unfinished melodies sequentially",
+                e,
+                n_melodies - len(results) - len(errors),
+            )
 
-        logger.info("Parallel processing initiated")
+    pending = [item for item in melody_args if item[0] not in results and item[0] not in errors]
+    if pending:
+        desc = "Processing melodies" if n_workers == 1 else "Processing melodies (sequential)"
+        for item in tqdm(pending, desc=desc, total=len(pending), **tqdm_kwargs):
+            record(_process_numbered(item))
 
-        n_cores = cpu_count()
-        # Cap chunk size instead of letting it grow with corpus size: `imap`
-        # only hands a result back to this loop once a *whole* chunk has
-        # finished inside a worker, so a large chunk (the old formula could
-        # reach into the dozens for big corpora) means the bar sits still and
-        # then jumps by a chunk's worth of melodies all at once. Each melody
-        # is fast to process now, so the per-task IPC overhead of a small
-        # chunk is negligible next to the visible responsiveness gain.
-        chunk_size = max(1, min(4, n_melodies // (n_cores * 16)))
-
-        with Pool(n_cores) as pool:
-            # `imap_unordered` also avoids head-of-line blocking: with plain
-            # `imap`, results must be consumed in submission order, so if one
-            # in-flight chunk happens to be slower than the ones behind it,
-            # the bar stalls waiting for that specific chunk even though
-            # later melodies already finished. Output order doesn't depend on
-            # this -- `all_features` is re-sorted by melody_num afterwards.
-            results_iter = pool.imap_unordered(process_melody, melody_args, chunksize=chunk_size)
-            for result in tqdm(results_iter, desc="Processing melodies", **tqdm_kwargs):
-                try:
-                    _record_timing_result(
-                        result,
-                        headers,
-                        id_to_num,
-                        idyom_results_dict,
-                        all_features,
-                        timing_stats,
-                    )
-                except Exception as e:
-                    logger.error("Error processing melody: %s", e)
-
-    except Exception as e:
-        logger.warning(
-            "Parallel processing failed (%s), falling back to sequential processing",
-            e,
-        )
-
-        for i, args in tqdm(
-            enumerate(melody_args),
-            desc="Processing melodies (sequential)",
-            **tqdm_kwargs,
-        ):
-            try:
-                result = process_melody(args)
-                _record_timing_result(
-                    result,
-                    headers,
-                    id_to_num,
-                    idyom_results_dict,
-                    all_features,
-                    timing_stats,
-                )
-            except Exception as e:
-                logger.error("Error processing melody %s: %s", i, e)
-
-    return all_features
+    return results, errors
