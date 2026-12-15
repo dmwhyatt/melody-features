@@ -405,3 +405,44 @@ def test_corpus_fingerprint_through_a_linked_directory(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
     assert corpus_fingerprint(link) == corpus_fingerprint(real)
+
+
+def test_corpus_of_linked_files_kept_elsewhere(tmp_path):
+    """Files linked into the corpus folder from elsewhere are fingerprinted by their name in it."""
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    store = tmp_path / "store"
+    store.mkdir()
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    fixtures = sorted((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))[:2]
+    for fixture in fixtures:
+        shutil.copy(fixture, store / fixture.name)
+        shutil.copy(fixture, plain / fixture.name)
+        (corpus / fixture.name).symlink_to(store / fixture.name)
+    assert corpus_fingerprint(corpus) == corpus_fingerprint(plain)
+
+
+def test_corpus_fingerprint_survives_an_unreadable_file(tmp_path, monkeypatch):
+    import shutil
+
+    from melody_features.corpus import corpus_fingerprint
+
+    fixture = next((Path(__file__).parent / "fixtures" / "midi").glob("*.mid"))
+    shutil.copy(fixture, tmp_path / "a.mid")
+    shutil.copy(fixture, tmp_path / "b.mid")
+    readable = corpus_fingerprint(tmp_path)
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(self):
+        if self.name == "b.mid":
+            raise PermissionError(self)
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    unreadable = corpus_fingerprint(tmp_path)
+    assert unreadable != readable

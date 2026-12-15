@@ -136,6 +136,12 @@ def _tonality(pitches: np.ndarray, dur16: np.ndarray) -> dict[str, Any]:
     weights = np.zeros(12)
     np.add.at(weights, pitches % 12, pitches * dur16)
     corrs = np.array([_cor(_KEY_PROFILES[:, k], weights) for k in range(24)])
+    if np.isnan(corrs).all():
+        # Every weight is 0 (all dur16 are 0, or every pitch is 0, since R
+        # weights by pitch * dur16). R stops with an error here; the phrase
+        # has no key, so its mode is left out of the melody's summary.
+        nan = float("nan")
+        return {"tonalness": nan, "tonal_clarity": nan, "tonal_spike": nan, "mode": None}
     ordered = np.sort(corrs)[::-1]
     a0, a1 = ordered[0], ordered[1]
     positive = corrs[corrs > 0]

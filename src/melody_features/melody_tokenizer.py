@@ -273,6 +273,11 @@ class FantasticTokenizer(MelodyTokenizer):
         Quarter-note gaps use the melody's tempo map; the notes returned by
         each segment retain seconds as their timing unit, relative to the
         phrase's first onset. A tolerance of 1e-9 absorbs conversion roundoff.
+
+        Each phrase ends at its last note's offset, so tokenizing a segment
+        with :meth:`tokenize_melody` gives the last note its own length.
+        :meth:`tokenize_phrases`, which the corpus statistics use, extends it
+        to the next phrase's onset instead; use that to match the corpus.
         """
         phrases = []
         for start, stop in phrase_bounds(melody, phrase_gap, units):

@@ -12,8 +12,8 @@ from tests.helpers.melody import make_melody
 
 def test_interpolation_contour_feature_defaults_to_fantastic_method():
     # The FANTASTIC-labelled columns use FANTASTIC's turning points (#44).
-    pitches = [60, 62, 64, 62, 60, 65, 64]
-    starts = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    pitches = [60, 62, 64, 62, 60, 65, 65, 64, 62]
+    starts = [float(i) for i in range(len(pitches))]
 
     default_features = get_interpolation_contour_features(pitches, starts)
     fantastic = InterpolationContour(pitches, starts, method="fantastic")

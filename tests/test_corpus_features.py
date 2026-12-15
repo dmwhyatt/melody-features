@@ -693,3 +693,19 @@ class TestIDyOMIntegrationPaths:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_fantastic_melody_ngram_counts_stay_within_phrases():
+    phrases = [["a", "b"], ["c", "d"]]
+    counts = _fantastic_melody_ngram_counts(phrases, max_ngram_order=3)
+    assert ("b", "c") not in counts
+    assert counts[("a", "b")] == 1 and counts[("c", "d")] == 1
+    assert not any(len(k) == 3 for k in counts)
+
+
+def test_fantastic_tonality_without_weights_has_no_mode():
+    from melody_features.algorithms.fantastic import _tonality
+
+    result = _tonality(np.array([60, 72, 60]), np.array([0, 0, 0]))
+    assert result["mode"] is None
+    assert np.isnan(result["tonalness"])

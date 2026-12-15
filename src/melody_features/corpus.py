@@ -189,15 +189,19 @@ def corpus_fingerprint(directory: Union[str, os.PathLike]) -> str:
 
     Any added, removed, renamed or edited file changes it (#19).
     """
-    # list_midi_files returns resolved paths, so resolve the directory too
-    # (a relative path, or a symlink such as macOS /var -> /private/var).
-    directory = Path(directory).resolve()
+    # Name each file by its path inside the folder, not by where a link
+    # points, so a corpus of links to files kept elsewhere works. An
+    # unreadable file is fingerprinted by name only (loading skips it).
+    directory = Path(directory)
     digest = hashlib.sha256()
-    for path in natsorted(list_midi_files(directory)):
-        path = Path(path).resolve()
+    for path in natsorted(list_midi_files(directory, resolve=False)):
+        path = Path(path)
         digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
         digest.update(b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        try:
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        except OSError:
+            digest.update(b"unreadable")
     return digest.hexdigest()
 
 

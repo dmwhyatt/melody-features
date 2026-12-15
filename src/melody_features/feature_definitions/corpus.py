@@ -205,10 +205,13 @@ class InverseEntropyWeighting:
         return [l * g for l, g in zip(self.local_weights, self.global_weights)]
 
 def _fantastic_melody_tokens(melody: Melody, phrase_gap: float) -> list:
-    """Return flattened tokens for compatibility; not for cross-phrase n-grams."""
+    """Return the melody's m-type tokens as one list per phrase.
+
+    Pass the result to :func:`_fantastic_melody_ngram_counts` or
+    :func:`_fantastic_melody_tf_df`, which count n-grams within each phrase.
+    """
     tokenizer = FantasticTokenizer()
-    return [token for phrase in tokenizer.tokenize_phrases(melody, phrase_gap)
-            for token in phrase]
+    return [list(phrase) for phrase in tokenizer.tokenize_phrases(melody, phrase_gap)]
 
 def _fantastic_melody_tf_df(
     melody_tokens: list,
@@ -247,9 +250,18 @@ def _fantastic_melody_ngram_counts(
     melody_tokens: list,
     max_ngram_order: int,
 ) -> dict[tuple, int]:
-    """Collapsed melody m-type counts for orders 1 through `max_ngram_order` (inclusive)."""
+    """Collapsed melody m-type counts for orders 1 through `max_ngram_order` (inclusive).
+
+    `melody_tokens` is a list of phrases (each a list of tokens), as
+    :func:`_fantastic_melody_tokens` returns; n-grams never cross a phrase
+    boundary. A flat list of tokens is counted as a single phrase.
+    """
+    if melody_tokens and all(isinstance(phrase, list) for phrase in melody_tokens):
+        phrases = melody_tokens
+    else:
+        phrases = [list(melody_tokens)]
     counter = NGramCounter()
-    counter.count_ngrams(melody_tokens, max_order=max_ngram_order)
+    counter.count_sequences(phrases, max_order=max_ngram_order)
     return counter.get_counts()
 
 def _fantastic_min_tie_ranks(values: np.ndarray) -> np.ndarray:

@@ -67,13 +67,13 @@ class InterpolationContour:
         ...     method="fantastic",
         ... )
         >>> ic.direction_changes
-        0.916...
+        1.0
         >>> ic.class_label
-        'dbbc'
+        'dbbb'
         >>> ic.mean_gradient
-        2.99...
+        3.19...
         >>> ic.gradient_std
-        6.069...
+        6.100...
         >>> ic.global_direction
         1
 
@@ -203,8 +203,15 @@ class InterpolationContour:
                 if InterpolationContour._is_strict_extremum(pitches, i):
                     candidate_times.append(times[i])
         else:
-            for i in range(2, len(pitches) - 2):
-                if InterpolationContour._is_turning_point_fantastic(pitches, i):
+            for i in range(1, len(pitches) - 1):
+                if i in (1, len(pitches) - 2):
+                    # The six-condition test needs two notes either side, so
+                    # FANTASTIC never tests the second or second-to-last
+                    # note. By default they count when they are strict local
+                    # extrema; parity keeps R's behaviour.
+                    if not parity and InterpolationContour._is_strict_extremum(pitches, i):
+                        candidate_times.append(times[i])
+                elif InterpolationContour._is_turning_point_fantastic(pitches, i):
                     candidate_times.append(times[i])
 
         turning_points_pitch = [pitches[0]]

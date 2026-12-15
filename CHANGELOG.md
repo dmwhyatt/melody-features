@@ -159,10 +159,15 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   Its global direction is the sign of last pitch minus first pitch, which is
   what the sum of gradients is up to rounding, so it no longer flips between
   platforms.
+- `get_interpolation_contour_features` and `get_step_contour_features`
+  default to `method="fantastic"` instead of `"amads"`, so their values
+  change; pass `method="amads"` for the 1.3 statistics. The
+  `InterpolationContour` and `StepContour` classes still default to amads.
 - Interpolation contour (FANTASTIC method): every turning point counts. The
   R code ignored a melody's only turning point and any peak or trough whose
   two neighbours share a pitch, so an arch such as 60 62 64 62 60 came out
-  flat. Each gradient is weighted by the exact duration of its segment,
+  flat, and never tested the second or second-to-last note, which now count
+  when they are strict local extrema. Each gradient is weighted by the exact duration of its segment,
   instead of sampling 10 times a second and rounding, which made the
   features depend on tempo and dropped segments under 0.05 seconds.
   `gradient_std` is the duration-weighted standard deviation.

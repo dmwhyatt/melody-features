@@ -79,3 +79,14 @@ def test_short_segments_are_not_dropped():
     ic = InterpolationContour(pitches, times, method="amads")
     # Weighted by duration, each |gradient| x duration is that segment's pitch change.
     assert math.isclose(ic.mean_gradient, (4 + 6 + 4) / 2.0)
+
+
+def test_peak_on_second_or_second_to_last_note_counts_by_default():
+    for pitches in ([60, 67, 60, 60, 60, 60], [60, 60, 60, 60, 67, 60]):
+        times = list(range(len(pitches)))
+        default = InterpolationContour(pitches, times, method="fantastic")
+        assert default.mean_gradient > 0
+        assert default.class_label != "cccc"
+        parity = InterpolationContour(pitches, times, method="fantastic", parity=True)
+        assert parity.mean_gradient == 0
+        assert parity.class_label == "cccc"

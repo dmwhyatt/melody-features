@@ -707,6 +707,10 @@ Inspect steps 1–3 directly:
    bigrams = counter.get_counts(n=2)
 
    # For a single phrase, tokenize_melody and count_ngrams remain available.
+   # Running tokenize_melody on each phrase from segment_melody is not the
+   # same: there a phrase's last note keeps its own length, whereas
+   # tokenize_phrases (and the corpus statistics) extend it to the next
+   # phrase's onset, so the last m-type of a phrase can differ.
 
 .. important::
 

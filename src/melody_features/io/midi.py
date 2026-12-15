@@ -204,6 +204,7 @@ def list_midi_files(
     directory: Union[str, os.PathLike],
     *,
     recursive: bool = False,
+    resolve: bool = True,
 ) -> List[str]:
     """Return sorted paths to `.mid` / `.midi` files in a directory.
 
@@ -215,11 +216,14 @@ def list_midi_files(
         Folder to scan for MIDI files
     recursive : bool, optional
         If True, search subdirectories as well (default False)
+    resolve : bool, optional
+        If True (default), return absolute paths with links resolved. If
+        False, return each path as found under `directory`.
 
     Returns
     -------
     list[str]
-        Naturally sorted absolute paths to MIDI files
+        Naturally sorted paths to MIDI files
 
     Raises
     ------
@@ -238,7 +242,7 @@ def list_midi_files(
     if not midi_paths:
         raise FileNotFoundError(f"No MIDI files found in {directory}")
 
-    return natsorted(str(p.resolve()) for p in midi_paths)
+    return natsorted(str(p.resolve() if resolve else p) for p in midi_paths)
 
 
 def import_midi_from_directory(
