@@ -34,7 +34,8 @@ class HuronContour:
     def get_contour_points(self, melody: Melody) -> list[float]:
         """Get the contour points of a melody.
         
-        Calculates the first pitch, weighted mean pitch, and last pitch
+        Calculates the first pitch, the rounded mean of the pitches between the
+        first and last notes, and the last pitch
         of the melody.
         
         Parameters
@@ -56,23 +57,10 @@ class HuronContour:
         
         first_pitch = float(melody.pitches[0])
         last_pitch = float(melody.pitches[-1])
-        
-        # Calculate duration-weighted mean pitch by giving more weight to longer notes 
-        # to determine the overall "center" of the melody
-        if len(melody.starts) == len(melody.pitches) and len(melody.ends) == len(melody.pitches):
-            durations = [end - start for start, end in zip(melody.starts, melody.ends)]
-            total_duration = sum(durations)
-            if total_duration > 0:
-                weighted_sum = sum(pitch * duration for pitch, duration in zip(melody.pitches, durations))
-                mean_pitch = weighted_sum / total_duration
-            else:
-                # Fallback to simple mean if durations are problematic
-                mean_pitch = sum(melody.pitches) / len(melody.pitches)
-        else:
-            # Fallback to simple arithmetic mean if timing data is inconsistent
-            mean_pitch = sum(melody.pitches) / len(melody.pitches)
-        
-        # Round mean pitch to nearest integer (MIDI pitch value)
+        # Huron (1996) and FANTASTIC: the unweighted mean of the notes between
+        # the first and the last. A two-note melody has none, so both are used.
+        interior = melody.pitches[1:-1] or melody.pitches
+        mean_pitch = sum(interior) / len(interior)
         mean_pitch = round(mean_pitch)
         
         return [first_pitch, float(mean_pitch), last_pitch]
@@ -122,8 +110,8 @@ class HuronContour:
     def class_label(self) -> str:
         """The Huron three-point contour classification for the melody.
 
-        The melody is reduced to three pitch points: the first pitch, a rounded
-        duration-weighted mean pitch, and the last pitch. Their relative ordering
+        The melody is reduced to three pitch points: the first pitch, the rounded
+        mean of the pitches between the first and last notes, and the last pitch. Their relative ordering
         determines the contour class. For example, first < mean < last is
         `"ascending"`, first > mean > last is `"descending"`, first < mean > last
         is `"convex"`, and first > mean < last is `"concave"`.

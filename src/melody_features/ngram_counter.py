@@ -6,15 +6,20 @@ from .feature_decorators import FeatureType, FeatureDomain
 
 
 class NGramCounter:
-    """A stateful n-gram counter that accumulates counts across multiple sequences."""
+    """Count n-grams within one sequence or separately within multiple phrases."""
 
-    def __init__(self):
-        """Initialize an empty n-gram counter."""
+    def __init__(self, parity: bool = False):
+        """Initialize an empty n-gram counter.
+
+        ``parity=True`` makes the m-type statistics reproduce the FANTASTIC
+        R code (see :func:`lexical_statistics`).
+        """
         self.ngram_counts = {}
         self.ngram_counts_by_order = {}
         self._total_tokens = None
         self._freq_spec = None
         self._count_values = None
+        self.parity = parity
 
     def count_ngrams(self, tokens: list, max_order: int = 5) -> None:
         """Count n-grams in the token sequence up to max_order length.
@@ -26,21 +31,19 @@ class NGramCounter:
         max_order : int, optional
             Maximum n-gram length to count (default: 5)
         """
-        # Clear previous counts and caches
-        self.ngram_counts = {}
-        self.ngram_counts_by_order = {}
-        self._total_tokens = None
-        self._freq_spec = None
-        self._count_values = None
+        self.count_sequences([tokens], max_order=max_order)
 
-        # Count n-grams for each possible length up to max_order
-        max_length = min(max_order, len(tokens))
-        for length in range(1, max_length + 1):
-            counts_for_length = self.ngram_counts_by_order.setdefault(length, {})
-            for i in range(len(tokens) - length + 1):
-                ngram = tuple(tokens[i : i + length])
-                self.ngram_counts[ngram] = self.ngram_counts.get(ngram, 0) + 1
-                counts_for_length[ngram] = counts_for_length.get(ngram, 0) + 1
+    def count_sequences(self, sequences, max_order: int = 5) -> None:
+        """Replace counts with their sum across sequences, never crossing a boundary."""
+        self.reset()
+        for tokens in sequences:
+            max_length = min(max_order, len(tokens))
+            for length in range(1, max_length + 1):
+                counts_for_length = self.ngram_counts_by_order.setdefault(length, {})
+                for i in range(len(tokens) - length + 1):
+                    ngram = tuple(tokens[i : i + length])
+                    self.ngram_counts[ngram] = self.ngram_counts.get(ngram, 0) + 1
+                    counts_for_length[ngram] = counts_for_length.get(ngram, 0) + 1
 
     def reset(self) -> None:
         """Reset the n-gram counter to empty."""
@@ -90,212 +93,187 @@ class NGramCounter:
             self._count_values = list(self.ngram_counts.values())
         return self._count_values
 
+    def order_statistics(self, parity: Optional[bool] = None) -> Dict[str, float]:
+        """All six m-type statistics, each the mean of its per-order values.
+
+        See :func:`lexical_statistics`. ``parity`` defaults to the counter's
+        own ``parity`` attribute.
+        """
+        if parity is None:
+            parity = self.parity
+        return lexical_statistics(self.ngram_counts, parity=parity)
+
     @property
     def yules_k(self) -> float:
-        """Yule's K measure of m-type repetitiveness.
+        """Yule's K measure of m-type repetitiveness, averaged over n-gram orders.
 
-        This lexical-diversity feature is calculated from the frequency spectrum
-        of m-types in the melody. Higher values indicate that a smaller set of
-        m-types is repeated more often, whereas lower values indicate a more even
-        or varied m-type vocabulary.
-        
+        For each order, ``K = 10000 * (sum(f**2) - N) / N**2``, where ``f`` are
+        the m-type frequencies and ``N`` their total (Müllensiefen, 2009,
+        section 6.2.3). Higher values indicate that a smaller set of m-types is
+        repeated more often.
+
         Citation
         --------
         Yule (1944)
         """
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
-
-                warnings.warn("Cannot calculate Yule's K when distinct n-gram types <= 1")
-                return float("nan")
-
-            n = self.total_tokens
-            if n == 0:
-                return float("nan")
-
-            s1 = sum(self.count_values)
-            s2 = sum(x * x for x in self.count_values)
-
-            if s1 == 0:
-                return float("nan")
-
-            return (10000 * (s2 - s1)) / (s1 * s1)
-        except Exception as e:
-            import warnings
-
-            warnings.warn(f"Error calculating Yule's K: {str(e)}")
-            return float("nan")
+        return self.order_statistics()["yules_k"]
 
     @property
     def simpsons_d(self) -> float:
-        """Simpson's D measure of m-type concentration.
+        """Simpson's D measure of m-type concentration, averaged over n-gram orders.
 
-        Simpson's D is calculated from squared m-type frequencies. Higher values
-        indicate a greater probability that two sampled tokens belong to the same
-        m-type, and therefore a more concentrated or repetitive m-type vocabulary.
-        
+        For each order, ``D = sum(f * (f - 1)) / (N * (N - 1))``: the
+        probability that two tokens drawn without replacement are the same
+        m-type, so it lies in [0, 1]. Orders with a single token are left out
+        of the mean.
+
         Citation
         --------
         Simpson (1949)
         """
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
-
-                warnings.warn(
-                    "Cannot calculate Simpson's D when distinct n-gram types <= 1"
-                )
-                return float("nan")
-
-            n = self.total_tokens
-            if n == 0:
-                return float("nan")
-
-            s2 = sum(x * x for x in self.count_values)
-            return s2 / (n * n)
-        except Exception as e:
-            import warnings
-
-            warnings.warn(f"Error calculating Simpson's D: {str(e)}")
-            return float("nan")
+        return self.order_statistics()["simpsons_d"]
 
     @property
     def sichels_s(self) -> float:
-        """The proportion of m-types that occur exactly twice.
+        """The proportion of m-types that occur exactly twice, averaged over n-gram orders.
 
-        Sichel's S is the number of distinct m-types with frequency two divided
-        by the total number of distinct m-types. Higher values indicate that more
-        of the melody's m-type vocabulary consists of types that recur once.
-        
+        For each order, ``S = V2 / V``: the number of distinct m-types with
+        frequency two divided by the number of distinct m-types.
+
         Citation
         --------
         Sichel (1975)
         """
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
-
-                warnings.warn("Cannot calculate Sichel's S when distinct n-gram types <= 1")
-                return float("nan")
-
-            v = len(self.ngram_counts)
-            if v == 0:
-                return float("nan")
-
-            v2 = self.freq_spec.get(2, 0)
-            return v2 / v if v > 0 else float("nan")
-        except Exception as e:
-            import warnings
-
-            warnings.warn(f"Error calculating Sichel's S: {str(e)}")
-            return float("nan")
+        return self.order_statistics()["sichels_s"]
 
     @property
     def honores_h(self) -> float:
-        """Honoré's H measure of m-type lexical richness.
+        """Honoré's H measure of m-type lexical richness, averaged over n-gram orders.
 
-        Honoré's H relates the total number of m-type tokens to the proportion of
-        distinct m-types that occur exactly once (hapax legomena). It increases
-        when a sequence contains many single-occurrence m-types relative to its
-        overall m-type vocabulary.
-        
+        For each order, ``H = 100 * ln(N) / (1 - V1 / V)``, where ``V1`` is the
+        number of m-types that occur once. H is undefined when every m-type
+        occurs once; such orders are left out of the mean.
+
         Citation
         --------
         Honoré (1979)
         """
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
-
-                warnings.warn("Cannot calculate Honoré's H when distinct n-gram types <= 1")
-                return float("nan")
-
-            n = self.total_tokens
-            v = len(self.ngram_counts)
-            v1 = self.freq_spec.get(1, 0)
-
-            if n == 0 or v == 0:
-                return float("nan")
-
-            return 100 * math.log(n) / (1 - v1 / v) if v1 != v else float("nan")
-        except Exception as e:
-            import warnings
-
-            warnings.warn(f"Error calculating Honoré's H: {str(e)}")
-            return float("nan")
+        return self.order_statistics()["honores_h"]
 
     @property
     def mean_entropy(self) -> float:
-        """Mean zeroth-order m-type entropy across counted n-gram orders.
+        """Mean normalised m-type entropy across n-gram orders.
 
-        For each n-gram order, this feature treats the m-type counts as a discrete
-        distribution and computes zeroth-order entropy. The returned value is the
-        mean of those entropy values across the counted orders. Higher values
-        indicate more even m-type distributions."""
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
-
-                warnings.warn(
-                    "Cannot calculate mean entropy when distinct n-gram types <= 1"
-                )
-                return float("nan")
-
-            entropies = []
-            for counts_by_ngram in self.ngram_counts_by_order.values():
-                n = sum(counts_by_ngram.values())
-                if n <= 0:
-                    continue
-                probs = [count / n for count in counts_by_ngram.values() if count > 0]
-                if probs:
-                    entropies.append(-sum(p * math.log2(p) for p in probs))
-
-            if not entropies:
-                return float("nan")
-
-            return float(sum(entropies) / len(entropies))
-        except Exception as e:
-            import warnings
-
-            warnings.warn(f"Error calculating mean entropy: {str(e)}")
-            return float("nan")
+        For each order, the Shannon entropy (bits) of the m-type distribution
+        is divided by ``log2(N)``, its maximum for ``N`` tokens, so each value
+        lies in [0, 1]; an order with a single token has entropy 0. Higher
+        values indicate more even m-type distributions."""
+        return self.order_statistics()["mean_entropy"]
 
     @property
     def mean_productivity(self) -> float:
-        """The proportion of distinct m-types that occur only once.
+        """Mean over n-gram orders of the number of m-types that occur once divided by the number of tokens.
 
-        M-types that occur only once are hapax legomena. This feature divides the
-        number of hapax m-types by the total number of distinct m-types, so higher
-        values indicate that more of the melody's m-type vocabulary is used only
-        once.
+        M-types that occur only once are hapax legomena. Higher values indicate
+        that more of the melody's m-type tokens are used only once.
         """
-        try:
-            if len(self.count_values) <= 1:
-                import warnings
+        return self.order_statistics()["mean_productivity"]
 
-                warnings.warn(
-                    "Cannot calculate mean productivity when distinct n-gram types <= 1"
-                )
-                return float("nan")
 
-            productivities = []
-            for counts_by_ngram in self.ngram_counts_by_order.values():
-                n = sum(counts_by_ngram.values())
-                if n <= 0:
-                    continue
-                v1 = sum(1 for count in counts_by_ngram.values() if count == 1)
-                productivities.append(v1 / n)
+LEXICAL_STATISTICS = (
+    "mean_entropy",
+    "mean_productivity",
+    "simpsons_d",
+    "yules_k",
+    "sichels_s",
+    "honores_h",
+)
 
-            if not productivities:
-                return float("nan")
 
-            return float(sum(productivities) / len(productivities))
-        except Exception as e:
-            import warnings
+def _nanmean(values) -> float:
+    finite = [v for v in values if not math.isnan(v)]
+    return float(sum(finite) / len(finite)) if finite else float("nan")
 
-            warnings.warn(f"Error calculating mean productivity: {str(e)}")
-            return float("nan")
+
+def lexical_statistics(counts: Dict[tuple, float], parity: bool = False) -> Dict[str, float]:
+    """FANTASTIC's six m-type statistics for a table of n-gram counts.
+
+    ``counts`` maps n-gram tuples to frequencies; the n-gram order is the
+    tuple's length. Each statistic is computed separately for every order
+    present and then averaged over the orders, as in FANTASTIC's
+    ``M-Type_Summary_Statistics.R``:
+
+    - ``mean_entropy``: Shannon entropy divided by ``log2(N)`` (0 when N = 1).
+    - ``mean_productivity``: ``V1 / N``.
+    - ``simpsons_d``: ``sum(f (f - 1)) / (N (N - 1))``, for orders with N > 1.
+    - ``yules_k``: ``10000 (sum(f**2) - N) / N**2``.
+    - ``sichels_s``: ``V2 / V``.
+    - ``honores_h``: ``100 ln(N) / (1 - V1 / V)``, for orders where not every
+      type occurs once.
+
+    N is the number of tokens of an order, V the number of distinct types, and
+    Vm the number of types that occur m times. All values are NaN when there
+    are no n-grams.
+
+    With ``parity=True`` the FANTASTIC 1.0 R code is reproduced, including
+    its quirks: Simpson's D and Yule's K use the position in the frequency
+    spectrum instead of the frequency, one single-token order sets every
+    order's D to 0, Honoré's H is ``100 (ln N - V1 / V)`` (operator
+    precedence) and 0 when no type occurs once, and every order counts in
+    every mean.
+    """
+    by_order: Dict[int, list] = {}
+    for ngram, count in counts.items():
+        if count > 0:
+            by_order.setdefault(len(ngram), []).append(count)
+    if not by_order:
+        return {name: float("nan") for name in LEXICAL_STATISTICS}
+
+    stats: Dict[str, list] = {name: [] for name in LEXICAL_STATISTICS}
+    simpson_reset = False
+    for order in sorted(by_order):
+        freqs = by_order[order]
+        n = float(sum(freqs))
+        v = len(freqs)
+        spectrum = sorted(Counter(freqs).items())  # (m, Vm), ascending m
+        v1 = sum(vm for m, vm in spectrum if m == 1)
+        v2 = sum(vm for m, vm in spectrum if m == 2)
+
+        if n == 1:
+            entropy = 0.0
+        else:
+            entropy = -sum((f / n) * math.log2(f / n) for f in freqs) / math.log2(n)
+        stats["mean_entropy"].append(entropy)
+        stats["mean_productivity"].append(v1 / n)
+        stats["sichels_s"].append(v2 / v)
+
+        if parity:
+            # j is the 1-based position in the spectrum, not the frequency m.
+            if n == 1:
+                simpson_reset = True
+                stats["simpsons_d"].append(0.0)
+            else:
+                stats["simpsons_d"].append(sum(
+                    vm * (j / n) * ((j - 1) / (n - 1))
+                    for j, (_, vm) in enumerate(spectrum, start=1)
+                ))
+            stats["yules_k"].append(10000 * (
+                sum(vm * j ** 2 for j, (_, vm) in enumerate(spectrum, start=1)) - n
+            ) / n ** 2)
+            stats["honores_h"].append(100 * (math.log(n) - v1 / v) if v1 > 0 else 0.0)
+        else:
+            stats["simpsons_d"].append(
+                sum(f * (f - 1) for f in freqs) / (n * (n - 1)) if n > 1 else float("nan")
+            )
+            stats["yules_k"].append(10000 * (sum(f * f for f in freqs) - n) / n ** 2)
+            stats["honores_h"].append(
+                100 * math.log(n) / (1 - v1 / v) if v1 < v else float("nan")
+            )
+
+    if simpson_reset:
+        # `sum.D <- 0` in compute.simpsons.d replaces the whole vector.
+        stats["simpsons_d"] = [0.0]
+    return {name: _nanmean(values) for name, values in stats.items()}
 
 # add decorator attributes here
 mtype_properties = [

@@ -27,6 +27,7 @@ def invoke_feature(
             "corpus_stats": None,
             "phrase_gap": 1.5,
             "max_ngram_order": default_max_ngram_order,
+            "fantastic_parity": False,
         }
         for name, default in defaults.items():
             param = sig.parameters.get(name)

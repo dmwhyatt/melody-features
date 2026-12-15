@@ -170,6 +170,15 @@ from .feature_definitions.corpus import (
     mean_global_local_weight,
     std_global_local_weight,
     mean_global_weight,
+    df_mean_entropy,
+    df_mean_productivity,
+    df_simpsons_d,
+    df_yules_k,
+    df_sichels_s,
+    df_honores_h,
+    tfidf_mean_entropy,
+    tfidf_yules_k,
+    tfidf_simpsons_d,
     std_global_weight,
     get_corpus_features,
 )
@@ -468,7 +477,7 @@ from melody_features.algorithms import (
     repeated_notes_proportion,
     stepwise_motion_proportion,
 )
-from melody_features.corpus import load_corpus_stats, make_corpus_stats
+from melody_features.corpus import load_corpus_stats, make_corpus_stats, validate_corpus_stats
 from melody_features.utils.distributional import (
     distribution_proportions,
     histogram_bins,
@@ -843,6 +852,7 @@ def get_fantastic_features(
     corpus_stats: Optional[dict] = None,
     phrase_gap: float = 1.5,
     max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    fantastic_parity: bool = False,
 ) -> Dict:
     """Get all FANTASTIC features for a melody.
 
@@ -856,6 +866,10 @@ def get_fantastic_features(
         Gap threshold for phrase segmentation (default: 1.5)
     max_ngram_order : int, optional
         Maximum inclusive n-gram length (default: 5)
+    fantastic_parity : bool, optional
+        Reproduce the FANTASTIC 1.0 R code, bugs included; some values then
+        do not mean what their names say (see "Reproducing the FANTASTIC R
+        code" in the usage guide) (default: False)
 
     Returns
     -------
@@ -867,7 +881,8 @@ def get_fantastic_features(
         "fantastic",
         corpus_stats=corpus_stats,
         phrase_gap=phrase_gap,
-        max_ngram_order=max_ngram_order
+        max_ngram_order=max_ngram_order,
+        fantastic_parity=fantastic_parity,
     )
 
 def get_jsymbolic_features(melody: Melody) -> Dict:
@@ -966,6 +981,7 @@ def _compute_features_by_source(
     corpus_stats: Optional[dict] = None,
     phrase_gap: float = 1.5,
     max_ngram_order: int = DEFAULT_MAX_NGRAM_ORDER,
+    fantastic_parity: bool = False,
 ) -> Dict:
     """Compute all features for a melody that are decorated with a specific source.
 
@@ -989,6 +1005,15 @@ def _compute_features_by_source(
     """
     import inspect
 
+    # Fail before the per-feature exception handler can hide an incompatible corpus.
+    if source == "fantastic" and corpus_stats is not None:
+        validate_corpus_stats(
+            corpus_stats,
+            phrase_gap=phrase_gap,
+            max_ngram_order=max_ngram_order,
+            parity=fantastic_parity,
+        )
+
     source_features = _get_features_by_source(source)
     computed_features = {}
 
@@ -1000,6 +1025,7 @@ def _compute_features_by_source(
                 corpus_stats=corpus_stats,
                 phrase_gap=phrase_gap,
                 max_ngram_order=max_ngram_order,
+                fantastic_parity=fantastic_parity,
             )
 
             if hasattr(result, '__dict__') and not isinstance(result, (str, int, float, list, dict)):
@@ -1012,7 +1038,49 @@ def _compute_features_by_source(
             logger.warning(f"Could not compute {name}: {e}")
             continue
 
+    if source == "fantastic" and fantastic_parity:
+        from melody_features.algorithms.fantastic import (
+            apply_fantastic_summary,
+            fantastic_melody_summary,
+        )
+
+        summary = fantastic_melody_summary(melody, phrase_gap=phrase_gap)
+        apply_fantastic_summary(computed_features, summary)
+        _apply_contour_summary(computed_features, summary)
+
     return computed_features
+
+
+# Contour features are returned under the name of the function that computes
+# them, as one value or a tuple; these are the summary names in tuple order.
+_CONTOUR_SUMMARY_ENTRIES = {
+    "get_huron_contour_features": "huron_contour",
+    "get_polynomial_contour_features": "polynomial_contour_coefficients",
+    "get_interpolation_contour_features": (
+        "interpolation_contour_global_direction",
+        "interpolation_contour_mean_gradient",
+        "interpolation_contour_gradient_std",
+        "interpolation_contour_direction_changes",
+        "interpolation_contour_class_label",
+    ),
+    "get_step_contour_features": (
+        "step_contour_global_variation",
+        "step_contour_global_direction",
+        "step_contour_local_variation",
+    ),
+}
+
+
+def _apply_contour_summary(features: dict, summary: dict) -> None:
+    """Put phrase-summary contour values into the function-named entries, in place."""
+    for entry, names in _CONTOUR_SUMMARY_ENTRIES.items():
+        if entry not in features:
+            continue
+        if isinstance(names, str):
+            if names in summary:
+                features[entry] = summary[names]
+        elif all(name in summary for name in names):
+            features[entry] = tuple(summary[name] for name in names)
 
 def get_all_features(
     input: FeatureInput,
@@ -1027,6 +1095,7 @@ def get_all_features(
     one_row_per_input: bool = False,
     return_empty_dataframe: bool = False,
     scalars_only: bool = False,
+    fantastic_parity: bool = False,
 ) -> Optional["pd.DataFrame"]:
     """Calculate a multitude of features from across the computational melody analysis field.
     This function returns a pandas DataFrame with a row for every melody in the supplied input.
@@ -1097,6 +1166,20 @@ def get_all_features(
         If True, leave out columns holding dicts, lists or arrays (such as
         histograms), keeping numbers and strings, so the table can be saved
         to CSV and read back unchanged (default: False)
+    fantastic_parity : bool
+        If True, FANTASTIC features reproduce the FANTASTIC 1.0 R code,
+        bugs included, for comparison with published FANTASTIC results:
+        phrases of 3 to 23 notes only, sounding durations for m-types,
+        summary features averaged over phrases, and the R formulas for the
+        m-type statistics. Several values then do not mean what their names
+        say: ``modal_interval`` and ``modal_duration`` are positions in a
+        sorted table, not an interval or a duration; the duration-transition
+        features misclassify some ratios; key correlations weight notes by
+        pitch number; Simpson's D, Yule's K and Honoré's H use the R code's
+        formulas. See "Reproducing the FANTASTIC R code" in the usage guide
+        for the full list. Corpus statistics are cached separately for this
+        setting. If False (the default), FANTASTIC features follow the
+        published definitions and none of this applies (default: False)
 
     Returns
     -------
@@ -1153,7 +1236,9 @@ def get_all_features(
     corpus_cache_dir = Path(tempfile.gettempdir()) / "melody_features" / "corpus_stats"
     corpus_cache_dir.mkdir(parents=True, exist_ok=True)
     temp_output_file = str(corpus_cache_dir / "temp_corpus_stats.csv")
-    corpus_stats = _setup_corpus_statistics(config, temp_output_file)
+    corpus_stats = _setup_corpus_statistics(
+        config, temp_output_file, parity=fantastic_parity
+    )
 
     records = _load_all_records(input, keep_input_order=one_row_per_input)
     melody_data_list = [r.data for r in records if r.status == STATUS_OK]
@@ -1197,7 +1282,9 @@ def get_all_features(
 
     results, errors = _process_melodies(
         [
-            (m["melody_num"], _melody_args(m, corpus_stats, config))
+            (m["melody_num"], _melody_args(
+                m, corpus_stats, config, fantastic_parity, nan_for_undefined
+            ))
             for m in melody_data_list
         ],
         n_jobs=n_jobs,

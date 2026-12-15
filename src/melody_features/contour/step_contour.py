@@ -43,6 +43,7 @@ class StepContour:
         durations: list[float],
         step_contour_length: int = _step_contour_length,
         method: str = "amads",
+        parity: bool = False,
     ):
         """Initialize StepContour with melody data.
 
@@ -57,6 +58,11 @@ class StepContour:
         method : str, optional
             Method for contour statistics, either `"amads"` or `"fantastic"`.
             Defaults to `"amads"`.
+        parity : bool, optional
+            Build the vector as the FANTASTIC R code does: each pitch repeated
+            `round(64 * duration / total)` times, so the vector is only
+            approximately 64 long. By default it is sampled at exactly 64
+            evenly spaced points.
 
         References
         ----------
@@ -84,7 +90,25 @@ class StepContour:
 
         self._step_contour_length = step_contour_length
         self.method = method
-        self.contour = self._calculate_contour(pitches, durations)
+        if parity:
+            self.contour = self._fantastic_r_vector(pitches, durations, step_contour_length)
+        else:
+            self.contour = self._calculate_contour(pitches, durations)
+
+    @staticmethod
+    def _fantastic_r_vector(
+        pitches: list[int], durations: list[float], length: int
+    ) -> list[int]:
+        """FANTASTIC's `step.contour`: repeat each pitch `round(length * d / total)` times.
+
+        R rounds half to even, as Python's `round` does. When fewer than two
+        notes get any repetitions, every count is increased by one.
+        """
+        total = float(sum(durations))
+        counts = [round(length * d / total) for d in durations]
+        if sum(1 for c in counts if c > 0) < 2:
+            counts = [c + 1 for c in counts]
+        return [int(p) for p, c in zip(pitches, counts) for _ in range(c)]
 
     def _normalize_durations(self, durations: list[float]) -> list[float]:
         """Helper function to normalize note durations to fit within 4 bars of 4/4 time
@@ -253,7 +277,9 @@ class StepContour:
         >>> sc.global_direction  # doctest: +ELLIPSIS
         -0.942...
         """
-        corr = np.corrcoef(self.contour, np.arange(self._step_contour_length))[0, 1]
+        if len(self.contour) < 2 or np.ptp(self.contour) == 0:
+            return 0.0
+        corr = np.corrcoef(self.contour, np.arange(len(self.contour)))[0, 1]
         if np.isnan(corr) and len(self.contour) > 1:
             return 0.0
         return float(corr)

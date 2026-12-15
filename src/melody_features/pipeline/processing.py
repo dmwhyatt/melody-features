@@ -110,7 +110,8 @@ def process_melody(args):
     Parameters
     ----------
     args : tuple
-        Tuple containing (melody_data, corpus_stats, idyom_features, phrase_gap, max_ngram_order, key_estimation)
+        Tuple containing (melody_data, corpus_stats, idyom_features, phrase_gap,
+        max_ngram_order, key_estimation[, fantastic_parity[, nan_for_undefined]])
 
     Returns
     -------
@@ -122,7 +123,11 @@ def process_melody(args):
     features_module = _features_module()
     start_total = time.time()
 
-    melody_data, corpus_stats, _idyom_results_dict, phrase_gap, max_ngram_order, key_estimation = args
+    (
+        melody_data, corpus_stats, _idyom_results_dict, phrase_gap, max_ngram_order,
+        key_estimation, *options,
+    ) = args
+    fantastic_parity, nan_for_undefined = tuple(options) + (False, False)[len(options):]
     mel = Melody(melody_data)
 
     timings: Dict[str, float] = {category: 0.0 for category in TIMING_STAT_CATEGORIES}
@@ -167,7 +172,10 @@ def process_melody(args):
 
     start = time.time()
     lexical_diversity_features = features_module.get_lexical_diversity_features(
-        mel, phrase_gap=phrase_gap, max_ngram_order=max_ngram_order
+        mel,
+        phrase_gap=phrase_gap,
+        max_ngram_order=max_ngram_order,
+        fantastic_parity=fantastic_parity,
     )
     timings["lexical_diversity"] = time.time() - start
 
@@ -183,10 +191,26 @@ def process_melody(args):
         "complexity_features": {**complexity_features, **lexical_diversity_features},
     }
 
+    if fantastic_parity:
+        # FANTASTIC's R code averages these features over phrases (D15).
+        from melody_features.algorithms.fantastic import (
+            apply_fantastic_summary,
+            fantastic_melody_summary,
+        )
+
+        summary = fantastic_melody_summary(mel, phrase_gap=phrase_gap)
+        for category, category_features in melody_features.items():
+            apply_fantastic_summary(category_features, summary, category)
+
     if corpus_stats:
         start = time.time()
         melody_features["corpus_features"] = features_module.get_corpus_features(
-            mel, corpus_stats, phrase_gap=phrase_gap, max_ngram_order=max_ngram_order
+            mel,
+            corpus_stats,
+            phrase_gap=phrase_gap,
+            max_ngram_order=max_ngram_order,
+            fantastic_parity=fantastic_parity,
+            nan_for_undefined=nan_for_undefined,
         )
         timings["corpus"] = time.time() - start
 
@@ -199,6 +223,8 @@ def _melody_args(
     melody_data: dict,
     corpus_stats: Optional[dict],
     config: Config,
+    fantastic_parity: bool = False,
+    nan_for_undefined: bool = False,
 ) -> tuple:
     """Arguments for :func:`process_melody` for one melody."""
     return (
@@ -208,6 +234,8 @@ def _melody_args(
         config.fantastic.phrase_gap,
         config.fantastic.max_ngram_order,
         config.key_estimation,
+        fantastic_parity,
+        nan_for_undefined,
     )
 
 
