@@ -379,7 +379,8 @@ def tonal_tension(
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
     key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
-    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
+    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    partitura_parity: bool = False,
 ) -> dict:
     """Computes tension ribbons using the tonal tension algorithm.
     Provides a means of comparing Chew's spiral array and the tonal tension
@@ -410,6 +411,10 @@ def tonal_tension(
         Default is "always_infer".
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
+    partitura_parity : bool, optional
+        If True, build a minor key's tensile-strain centre on its relative
+        major's tonic, as Partitura 1.6.0 does. Default False uses the minor
+        key's own tonic (#53).
 
     Returns
     -------
@@ -432,7 +437,8 @@ def tonal_tension(
         beta=beta,
         tonality_vector=tonality_vector,
         key_estimation=key_estimation,
-        key_finding_algorithm=key_finding_algorithm
+        key_finding_algorithm=key_finding_algorithm,
+        partitura_parity=partitura_parity,
     )
 
 @partitura
@@ -697,7 +703,8 @@ def mean_tensile_strain(
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
     key_estimation: str = "always_infer",
-    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
+    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    partitura_parity: bool = False,
 ) -> float:
     """Mean tensile strain from the tonal tension model. Tensile strain provides a
     measure of the distance between the local and global tonal context,
@@ -726,6 +733,10 @@ def mean_tensile_strain(
         Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
+    partitura_parity : bool, optional
+        If True, build a minor key's tensile-strain centre on its relative
+        major's tonic, as Partitura 1.6.0 does. Default False uses the minor
+        key's own tonic (#53).
 
     Returns
     -------
@@ -739,7 +750,8 @@ def mean_tensile_strain(
     tension_dict = estimate_tonaltension(
         melody, ws=ws, ss=ss, scale_factor=scale_factor, w=w,
         alpha=alpha, beta=beta, tonality_vector=tonality_vector,
-        key_estimation=key_estimation, key_finding_algorithm=key_finding_algorithm
+        key_estimation=key_estimation, key_finding_algorithm=key_finding_algorithm,
+        partitura_parity=partitura_parity,
     )
     tensile_strain = tension_dict.get("tensile_strain", [])
     if not tensile_strain:
@@ -759,7 +771,8 @@ def std_tensile_strain(
     beta: float = BETA,
     tonality_vector: Optional[list] = None,
     key_estimation: str = "always_infer",
-    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
+    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    partitura_parity: bool = False,
 ) -> float:
     """Standard deviation of tensile strain from the tonal tension model. Tensile strain provides a
     measure of the distance between the local and global tonal context,
@@ -788,6 +801,10 @@ def std_tensile_strain(
         Key estimation strategy, default "always_infer"
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
+    partitura_parity : bool, optional
+        If True, build a minor key's tensile-strain centre on its relative
+        major's tonic, as Partitura 1.6.0 does. Default False uses the minor
+        key's own tonic (#53).
 
     Returns
     -------
@@ -801,7 +818,8 @@ def std_tensile_strain(
     tension_dict = estimate_tonaltension(
         melody, ws=ws, ss=ss, scale_factor=scale_factor, w=w,
         alpha=alpha, beta=beta, tonality_vector=tonality_vector,
-        key_estimation=key_estimation, key_finding_algorithm=key_finding_algorithm
+        key_estimation=key_estimation, key_finding_algorithm=key_finding_algorithm,
+        partitura_parity=partitura_parity,
     )
     tensile_strain = tension_dict.get("tensile_strain", [])
     if len(tensile_strain) < 2:
@@ -1083,7 +1101,8 @@ def mode(
 def get_tonality_features(
     melody: Melody,
     key_estimation: Literal["always_read_from_file", "infer_if_necessary", "always_infer"] = "always_infer",
-    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler"
+    key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    partitura_parity: bool = False,
 ) -> Dict:
     """Compute all tonality-based features for a melody.
 
@@ -1095,6 +1114,10 @@ def get_tonality_features(
         Key estimation strategy. Default is "always_infer".
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
+    partitura_parity : bool, optional
+        If True, build a minor key's tensile-strain centre on its relative
+        major's tonic, as Partitura 1.6.0 does. Default False uses the minor
+        key's own tonic (#53).
 
     Returns
     -------
@@ -1170,7 +1193,8 @@ def get_tonality_features(
     tension_dict = estimate_tonaltension(
         melody,
         key_estimation=key_estimation,
-        key_finding_algorithm=key_finding_algorithm
+        key_finding_algorithm=key_finding_algorithm,
+        partitura_parity=partitura_parity,
     )
 
     for name in ("cloud_diameter", "cloud_momentum", "tensile_strain"):

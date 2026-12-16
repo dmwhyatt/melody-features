@@ -655,6 +655,7 @@ def estimate_tonaltension(
     tonality_vector=None,
     key_estimation="always_infer",
     key_finding_algorithm: Literal["krumhansl_schmuckler"] = "krumhansl_schmuckler",
+    partitura_parity: bool = False,
 ):
     """
     Compute tonal tension ribbons defined in [1]_
@@ -702,6 +703,11 @@ def estimate_tonaltension(
     key_finding_algorithm : Literal["krumhansl_schmuckler"], optional
         Key-finding algorithm to use when inferring key. Default is "krumhansl_schmuckler".
         Currently, only "krumhansl_schmuckler" is supported.
+    partitura_parity : bool, optional
+        If True, reproduce Partitura 1.6.0, which builds a minor key's
+        tensile-strain centre on the tonic of its relative major (A minor
+        gets the C minor centre). By default the centre is built on the
+        minor key's own tonic (#53).
 
     Returns
     -------
@@ -736,7 +742,7 @@ def estimate_tonaltension(
         cache_key = (
             base.dtype.descr.__repr__(), base.tobytes(), int(fifths), int(mode),
             float(ws), ss, float(scale_factor), tuple(np.asarray(w, dtype=float).tolist()),
-            float(alpha), float(beta),
+            float(alpha), float(beta), bool(partitura_parity),
         )
         cached = _TENSION_CACHE.get(cache_key)
         if cached is not None:
@@ -744,7 +750,7 @@ def estimate_tonaltension(
 
     result = _estimate_tonaltension(
         note_info, ws, ss, scale_factor, w, alpha, beta,
-        tonality_vector, key_estimation, key_finding_algorithm,
+        tonality_vector, key_estimation, key_finding_algorithm, partitura_parity,
     )
     if cache_key is not None:
         if len(_TENSION_CACHE) >= _TENSION_CACHE_SIZE:
@@ -759,9 +765,24 @@ _TENSION_CACHE: dict = {}
 _TENSION_CACHE_SIZE = 64
 
 
+def _key_tonic_idx(fifths: int, mode: int, partitura_parity: bool = False) -> int:
+    """Spiral-array index of the tonic of the key with this key signature.
+
+    ``fifths`` is the key signature, so for a minor key it names the relative
+    major. The minor tonic is three fifths above that (C -> G -> D -> A), so
+    A minor (no sharps or flats) has its centre on A. Partitura 1.6.0 builds
+    the minor centre on the relative major's tonic instead; ``partitura_parity``
+    reproduces that (#53).
+    """
+    tonic_idx = C_IDX + int(fifths)
+    if int(mode) == -1 and not partitura_parity:
+        tonic_idx += 3
+    return tonic_idx
+
+
 def _estimate_tonaltension(
     note_info, ws, ss, scale_factor, w, alpha, beta,
-    tonality_vector, key_estimation, key_finding_algorithm,
+    tonality_vector, key_estimation, key_finding_algorithm, partitura_parity=False,
 ):
     note_array = prepare_note_array(
         note_info,
@@ -815,7 +836,10 @@ def _estimate_tonaltension(
     # inferring modulations?)
     km = key_map_from_keysignature(note_array, onset_unit=onset_unit)
     fifths, mode = km(unique_onsets.min()).astype(int)
-    ts = TensileStrain(tonic_idx=C_IDX + fifths, mode=mode, w=w, alpha=alpha, beta=beta)
+    ts = TensileStrain(
+        tonic_idx=_key_tonic_idx(fifths, mode, partitura_parity),
+        mode=mode, w=w, alpha=alpha, beta=beta,
+    )
     # Initialize array for holding the tonal tension
     n_windows = len(unique_onsets)
 
@@ -850,7 +874,7 @@ def _estimate_tonaltension(
         # Update key information
         if not np.all([fifths, mode] == km(o)):
             fifths, mode = km(o).astype(int)
-            ts.update_key(tonic_idx=C_IDX + fifths, mode=mode)
+            ts.update_key(tonic_idx=_key_tonic_idx(fifths, mode, partitura_parity), mode=mode)
 
         cloud_diameter_list[i] = cd.compute_tension(cloud, scale_factor=scale_factor)
         cloud_momentum_list[i] = cm.compute_tension(cloud, duration, scale_factor=scale_factor)

@@ -126,9 +126,11 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   where that is usual (`Bb major`, not `A# major`). This affects `key`,
   `mode`, `referent`, `inscale`, `tonalness`, `tonal_clarity`,
   `tonal_spike`, `tonalness_histogram`, the scalar-passage features, tonal
-  tension and the key written for IDyOM (#38). `temperley_likelihood` and
-  `key_entropy` take only pitches, so they still choose the key by note
-  count and can disagree with `mode` when note lengths differ. A melody
+  tension and the key written for IDyOM (#38), and the key profile in
+  `temperley_likelihood` and the key correlations in `tonal_entropy` (#56):
+  both take an optional `durations` argument, which `get_all_features`
+  passes, so their key agrees with `mode`. Called with pitches only, they
+  still count notes. A melody
   whose pitch classes are all equally weighted (e.g. a chromatic run) scores
   0 for every key instead of making the tonality features fail, and an
   unknown `key_estimation` raises a ValueError.
@@ -142,6 +144,13 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   fifths from #13) instead of reading the MIDI file again, so melodies built
   in memory with a key signature use it too.
 - Tonality features of an empty melody no longer raise.
+- Tensile strain (`mean_tensile_strain`, `std_tensile_strain`,
+  `tonal_tension`) measures a minor melody against its own key: the key
+  centre was built on the tonic of the relative major, so A minor was
+  measured against C minor (#53). The code came from Partitura 1.6.0, which
+  has the same bug. `partitura_parity=True` reproduces Partitura's values
+  (see "Reproducing Partitura's tonal tension" in the usage guide). Major
+  keys, cloud diameter and cloud momentum are unchanged.
 - FANTASTIC m-types (#10, #40): interval classes keep their direction and
   group major and minor variants, as in the technical report, and n-grams
   never cross a phrase boundary (Peter Harrison's PR #10). Each m-type pairs
