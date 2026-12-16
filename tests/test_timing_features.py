@@ -76,7 +76,6 @@ def test_duration_transition_features_ignore_tempo_parameter():
 
 # --- P4a: tempo map, mean tempo, rests and the beat histogram ---------------
 
-import math
 from unittest.mock import patch
 
 import numpy as np

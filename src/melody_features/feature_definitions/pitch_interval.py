@@ -11,7 +11,7 @@ from ..algorithms import (
     n_percent_significant_values,
 )
 from ..feature_utils import prevalence_of_mode, relative_prevalence_top_two
-from ..utils.distributional import distribution_proportions, transition_matrix_to_dict
+from ..utils.distributional import transition_matrix_to_dict
 from ..feature_decorators import fantastic, interval, jsymbolic, midi_toolbox, novel, pitch, simile
 from ..feature_histogram import create_melodic_interval_histogram
 from ..algorithms.meter_estimation import duration_accent

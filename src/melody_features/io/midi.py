@@ -11,9 +11,8 @@ from natsort import natsorted
 from ..algorithms.meter_estimation import estimate_meter, meter_to_time_signature
 from ..core.representations import DEFAULT_TEMPO, Melody, build_midi_sequence_string
 from ..utils.validation import MAX_LEGATO_OVERLAP, trim_legato_overlaps
-from ..utils.warnings import suppress_common_melody_warnings
+from ..utils.warnings import quiet_melody_warnings
 
-suppress_common_melody_warnings()
 
 
 class TrackSelectionError(ValueError):
@@ -70,6 +69,7 @@ def _select_melody_track(
     return chosen
 
 
+@quiet_melody_warnings
 def import_midi(
     midi_file: str,
     track: Optional[Union[int, str]] = None,
@@ -299,6 +299,7 @@ def extract_time_signatures_from_midi(midi_data: pretty_midi.PrettyMIDI, starts:
     -------
     dict
         Dictionary containing:
+
         - 'first_time_signature': tuple of (numerator, denominator) for first time sig
         - 'all_time_signatures': list of (time, numerator, denominator) for all time sigs
         - 'proportion_of_time_in_first_meter': proportion (0.0-1.0) of the

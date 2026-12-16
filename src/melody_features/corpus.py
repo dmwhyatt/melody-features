@@ -1,6 +1,5 @@
-from melody_features.utils.warnings import suppress_common_melody_warnings
+from melody_features.utils.warnings import quiet_melody_warnings
 
-suppress_common_melody_warnings()
 
 """
 Module for computing corpus-based features from melodic n-grams, similar to FANTASTIC's
@@ -11,19 +10,18 @@ import hashlib
 import json
 import logging
 import math
-from collections import Counter
 from numbers import Integral, Real
 import os
 import tempfile
 import multiprocessing as mp
 from importlib import resources
 from pathlib import Path
-from typing import Dict, Iterable, List, Tuple, Optional, Set, Union
+from typing import Dict, Iterable, List, Tuple, Optional, Union
 
 from natsort import natsorted
 from tqdm import tqdm
 
-from melody_features.io.midi import import_midi, list_midi_files, load_midi
+from melody_features.io.midi import list_midi_files, load_midi
 from melody_features.melody_tokenizer import FantasticTokenizer, FANTASTIC_TOKENIZER_VERSION
 from melody_features.ngram_counter import NGramCounter
 from melody_features.core.representations import Melody, read_midijson
@@ -62,6 +60,7 @@ def melody_ngram_counts(
     }
 
 
+@quiet_melody_warnings
 def process_melody_ngrams(args) -> Dict[tuple, int]:
     """Within-phrase n-gram counts for a single melody (worker entry point).
 
@@ -77,7 +76,6 @@ def process_melody_ngrams(args) -> Dict[tuple, int]:
     dict
         Each n-gram found in the melody, with its count
     """
-    suppress_common_melody_warnings()
 
     if not 2 <= len(args) <= 4:
         raise ValueError(
@@ -129,6 +127,7 @@ def corpus_stats_from_counts(
     }
 
 
+@quiet_melody_warnings
 def compute_corpus_ngrams(
     melodies: List[Melody],
     n_range: Tuple[int, int] = (1, 5),
@@ -154,7 +153,6 @@ def compute_corpus_ngrams(
     Dict
         Corpus statistics; see :func:`corpus_stats_from_counts`
     """
-    suppress_common_melody_warnings()
 
     processes = _determine_processes(njobs)
     args = [(melody, n_range, phrase_gap, parity) for melody in melodies]
@@ -337,6 +335,7 @@ def load_melody(idx: int, filename: str) -> Melody:
     return Melody(melody_data[idx])
 
 
+@quiet_melody_warnings
 def load_midi_melody(midi_path: str) -> Melody:
     """Load a melody from a MIDI file.
 
@@ -350,7 +349,6 @@ def load_midi_melody(midi_path: str) -> Melody:
     Melody or None
         Loaded melody object, or None if the file could not be loaded
     """
-    suppress_common_melody_warnings()
     return load_midi(midi_path)
 
 

@@ -62,6 +62,24 @@ jobs:
         path: htmlcov/
         retention-days: 30
 
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    # Rules are in pyproject.toml ([tool.ruff]): pyflakes and syntax errors.
+    # Pinned so that a new ruff release cannot fail an unrelated PR.
+    - name: Run ruff
+      run: |
+        python -m pip install --upgrade pip
+        pip install "ruff==0.16.9"
+        ruff check --output-format=github .
+
   docs:
     name: Documentation build
     runs-on: ubuntu-24.04

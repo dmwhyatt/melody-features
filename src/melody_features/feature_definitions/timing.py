@@ -11,7 +11,7 @@ from ..utils.distributional import histogram_bins, transition_matrix_to_dict
 from ..feature_decorators import fantastic, jsymbolic, midi_toolbox, novel, rhythm, timing
 from ..feature_histogram import BeatHistogram, create_rhythmic_value_histogram
 from ..feature_utils import _get_durations, quarter_note_positions, quarter_note_ticks, tempo_segments
-from ..algorithms.meter_estimation import compute_onset_autocorrelation, duration_accent as _duration_accent
+from ..algorithms.meter_estimation import compute_onset_autocorrelation
 from ..core.representations import Melody
 from ..utils.stats import get_mode, range_func
 
@@ -2138,7 +2138,6 @@ def second_strongest_rhythmic_pulse(
         return 0.0
 
     max_idx = int(np.argmax(values))
-    max_val = values[max_idx]
 
     values_list = list(values)
     values_list[max_idx] = 0.0
@@ -2185,7 +2184,6 @@ def second_strongest_rhythmic_pulse_tempo_standardized(
         return 0.0
 
     max_idx = int(np.argmax(values))
-    max_val = values[max_idx]
 
     values_list = list(values)
     values_list[max_idx] = 0.0

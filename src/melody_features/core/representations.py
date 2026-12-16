@@ -219,13 +219,16 @@ class Melody:
     def __init__(self, midi_data: dict, tempo: float = None):
         """Initialize a Melody object from MIDI sequence data.
 
-        Args:
-            midi_data (dict): Dictionary containing MIDI sequence data
-            tempo (float, optional): Tempo in BPM. If None, uses tempo from
-                midi_data if available, else 120. A tempo that differs from the
-                one in midi_data overrides it and replaces any tempo map with
-                that single tempo; `midi_data` then reflects the override, so
-                the melody survives being rebuilt from it (#30).
+        Parameters
+        ----------
+        midi_data : dict
+            Dictionary containing MIDI sequence data.
+        tempo : float, optional
+            Tempo in BPM. If None, uses tempo from midi_data if available,
+            else 120. A tempo that differs from the one in midi_data overrides
+            it and replaces any tempo map with that single tempo; `midi_data`
+            then reflects the override, so the melody survives being rebuilt
+            from it (#30).
         """
         if tempo is not None and tempo != midi_data.get("tempo"):
             midi_data = dict(midi_data, tempo=tempo, tempo_changes=[(0.0, tempo)])

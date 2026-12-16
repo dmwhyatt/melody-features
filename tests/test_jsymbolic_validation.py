@@ -132,7 +132,7 @@ def test_all_csv_features_have_mappings():
     # Find features that are in CSV but not mapped
     unmapped_features = testable_features - mapped_features
     
-    print(f"\n=== Feature Mapping Coverage ===")
+    print("\n=== Feature Mapping Coverage ===")
     print(f"Total CSV features: {len(all_csv_features)}")
     print(f"Excluded features: {len(excluded_features)}")
     print(f"Testable features: {len(testable_features)}")

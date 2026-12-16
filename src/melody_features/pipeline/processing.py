@@ -9,9 +9,9 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from tqdm import tqdm
 
 from ..core.representations import Melody
-from ..utils.warnings import suppress_common_melody_warnings
+from ..utils.warnings import quiet_melody_warnings
 from .config import Config
-from .timing import TIMING_STAT_CATEGORIES, _init_timing_stats
+from .timing import TIMING_STAT_CATEGORIES
 
 
 def _features_module():
@@ -104,6 +104,7 @@ def _build_headers(
     return headers
 
 
+@quiet_melody_warnings
 def process_melody(args):
     """Process a single melody and return its features.
 
@@ -119,7 +120,6 @@ def process_melody(args):
     tuple
         Tuple containing (melody_id, feature_dict, timings)
     """
-    suppress_common_melody_warnings()
 
     features_module = _features_module()
     start_total = time.time()

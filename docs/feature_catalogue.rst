@@ -11,7 +11,7 @@ Sources
 -------
 
 * **FANTASTIC**: Müllensiefen, D. (2009). Feature ANalysis Technology Accessing STatistics (In a Corpus): Technical Report v1.5
-* **jSymbolic**: McKay, C., & Fujinaga, I. (2006). jSymbolic: A Feature Extractor for MIDI Files
+* **jSymbolic**: McKay, C., Cumming, J., & Fujinaga, I. (2018). jSymbolic 2.2: Extracting Features from Symbolic Music for use in Musicological and MIR Research. Proceedings of the 19th International Society for Music Information Retrieval Conference, 348–354.
 * **IDyOM**: Pearce, M. T. (2005). The construction and evaluation of statistical models of melodic structure in music perception and composition
 * **MIDI Toolbox**: Eerola, T., & Toiviainen, P. (2004). MIDI Toolbox: MATLAB Tools for Music Research
 * **MUST**: Clemente, A., Vila-Vidal, M., Pearce, M. T., et al. (2020). A Set of 200 Musical Stimuli Varying in Balance, Contour, Symmetry, and Complexity

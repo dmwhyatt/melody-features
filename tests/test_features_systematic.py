@@ -11,7 +11,7 @@ import tempfile
 import os
 import numpy as np
 import inspect
-from typing import get_type_hints, get_origin, get_args
+from typing import get_origin, get_args
 
 from melody_features.features import get_all_features, Config, IDyOMConfig, FantasticConfig
 from melody_features.feature_decorators import FeatureType, FeatureDomain
@@ -20,7 +20,6 @@ from tests.helpers.midi import create_test_midi_file
 
 def _discover_feature_functions():
     """Dynamically discover all feature functions and their expected return types."""
-    import sys
     import melody_features.features as features_module
     
     feature_functions = {}

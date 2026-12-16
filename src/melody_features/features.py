@@ -6,7 +6,6 @@ Features are the product of an input list and at least one algorithm.
 __author__ = "David Whyatt"
 
 import warnings
-from importlib import resources
 
 from .feature_decorators import (
     fantastic, idyom, midi_toolbox, melsim, jsymbolic, novel, simile, partitura, must,
@@ -183,7 +182,7 @@ from .feature_definitions.corpus import (
     get_corpus_features,
 )
 from .feature_utils import _get_durations
-from .utils.warnings import suppress_common_melody_warnings
+from .utils.warnings import quiet_melody_warnings
 from .feature_definitions.contour import (
     get_step_contour_features,
     get_interpolation_contour_features,
@@ -437,32 +436,21 @@ from .pipeline.timing import TIMING_STAT_CATEGORIES, _init_timing_stats
 from .utils.logging import _setup_logger
 from .utils.validation import _check_is_monophonic
 
-suppress_common_melody_warnings()
 
-import csv
 import inspect
-import json
-import math
-import os
-import shutil
 import sys
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
-import glob
 import logging
 import time
-from typing import Dict, List, Optional, Tuple, Union, Literal, Any
+from typing import Any, Dict, Optional
 
-import mido
 import numpy as np
 import pandas as pd
 import scipy
 import scipy.special
 import scipy.stats
-from functools import lru_cache
-from natsort import natsorted
 from tqdm import tqdm
 
 from melody_features.algorithms import (
@@ -529,7 +517,7 @@ from melody_features.algorithms.tonal_tension import (
     BETA
 )
 
-def _get_features_by_type(feature_type: str) -> dict:
+def _get_features_by_type(feature_type: str) -> dict:  # noqa: F811
     """Get all features of a specific type.
 
     Parameters
@@ -1011,8 +999,6 @@ def _compute_features_by_source(
     Dict
         Dictionary containing all features from the specified source
     """
-    import inspect
-
     # Fail before the per-feature exception handler can hide an incompatible corpus.
     if source == "fantastic" and corpus_stats is not None:
         validate_corpus_stats(
@@ -1090,6 +1076,7 @@ def _apply_contour_summary(features: dict, summary: dict) -> None:
         elif all(name in summary for name in names):
             features[entry] = tuple(summary[name] for name in names)
 
+@quiet_melody_warnings
 def get_all_features(
     input: FeatureInput,
     config: Optional[Config] = None,
@@ -1213,7 +1200,6 @@ def get_all_features(
     be attached to the wrong melody when inputs are reordered or skipped.
 
     """
-    suppress_common_melody_warnings()
 
     # Set up logger
     logger = _setup_logger(log_level)
@@ -1243,7 +1229,7 @@ def get_all_features(
         logger.info(f"      Source Viewpoints: {idyom_cfg.source_viewpoints}")
         logger.info(f"      PPM Order: {idyom_cfg.ppm_order}")
 
-    logger.info(f"  FANTASTIC Configuration:")
+    logger.info("  FANTASTIC Configuration:")
     logger.info(f"    Max N-gram Order: {config.fantastic.max_ngram_order}")
     logger.info(f"    Corpus: {config.fantastic.corpus if config.fantastic.corpus else 'Using Corpus Path from Config'}")
 

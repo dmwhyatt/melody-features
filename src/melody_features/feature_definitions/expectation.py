@@ -4,19 +4,13 @@ from typing import Dict
 
 import numpy as np
 
-from ..algorithms import compute_tonality_vector
 from ..feature_decorators import expectation, idyom, jsymbolic, midi_toolbox, pitch, rhythm
 from ..algorithms.meter_estimation import melodic_accent as _melodic_accent
 from ..algorithms.narmour import (
-    closure,
-    intervallic_difference,
     narmour_mean,
-    proximity,
-    registral_direction,
-    registral_return,
 )
 from ..core.representations import Melody
-from ..feature_utils import mean_and_std, population_mean_and_std
+from ..feature_utils import mean_and_std
 from ..algorithms.melodic_attraction import melodic_attraction_vector
 from ..algorithms.mobility import mobility_vector
 from ..utils.stats import finite_values

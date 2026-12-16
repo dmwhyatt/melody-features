@@ -521,9 +521,6 @@ class TestKeyEstimationStrategies:
     def test_always_infer_overrides_key_signature(self):
         """Test always_infer strategy estimates key even when file has key signature."""
         from melody_features.features import create_temp_midi_with_key_signature
-        from melody_features.import_mid import import_midi
-        from melody_features.core.representations import Melody
-        from melody_features.algorithms import compute_tonality_vector
         from mido import MidiFile
 
         midi_path = resources.files("melody_features") / "corpora/essen_folksong_collection/appenzel.mid"

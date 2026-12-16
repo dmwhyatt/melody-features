@@ -21,7 +21,7 @@ from melody_features.feature_definitions.corpus import (
     get_ngram_document_frequency,
     max_log_df,
 )
-from melody_features.melody_tokenizer import FANTASTIC_TOKENIZER_VERSION, MType
+from melody_features.melody_tokenizer import MType
 
 
 def second_corpus():

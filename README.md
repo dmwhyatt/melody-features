@@ -21,7 +21,7 @@ Included in the package are contributions from:
 - **FANTASTIC** (Müllensiefen, 2009)
 - **SIMILE** (Müllensiefen & Frieler, 2006)
 - **melsim** (Silas & Frieler, n.d.)
-- **jSymbolic2** (McKay & Fujinaga, 2006)
+- **jSymbolic2** (McKay, Cumming & Fujinaga, 2018)
 - **IDyOM** (Pearce, 2005)
 - **MIDI Toolbox** (Eerola & Toiviainen, 2004)
 - **MUST** (Clemente et al., 2020)
@@ -57,6 +57,10 @@ cd melody-features
 
 # Install in development mode
 pip install -e .
+
+# optional extras: test and lint tools, or the example notebooks
+pip install -e ".[dev]"
+pip install -e ".[notebooks]"
 ```
 
 
@@ -191,7 +195,8 @@ This project uses multiple licenses. Full attribution is in [NOTICE](NOTICE).
 | Component                                                                                         | License                                                         | Details                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Package source code (default)                                                                     | [MIT](LICENSE-MIT)                                              | Copyright (c) 2025 David Mark Whyatt                                                                                                                                                           |
-| Code adapted from Partitura                                                                       | [Apache-2.0](LICENSE-APACHE)                                    | `tonal_tension.py`, `pitch_spelling.py`                                                                                                                                                        |
+| Code adapted from Partitura                                                                       | [Apache-2.0](LICENSE-APACHE)                                    | `algorithms/tonal_tension.py`, `algorithms/pitch_spelling.py`                                                                                                                                  |
+| Bundled Pearce (2018) MIDI (`src/melody_features/corpora/pearce_default_idyom/`)                  | Pending                                                         | Licence terms are being confirmed with the author; see [NOTICE](NOTICE)                                                                                                                        |
 | Bundled Essen Folksong Collection MIDI (`src/melody_features/corpora/essen_folksong_collection/`) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | From [Eck's MIDI conversion](https://www.kaggle.com/datasets/sebastianeck/essen-folksong-database-conversion-and-tokenization) of the Essen Folksong Collection (Schaffrath, 1995; Huron, ed.) |
 
 

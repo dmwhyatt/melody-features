@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional
 
 from natsort import natsorted
 
@@ -16,7 +16,10 @@ from ..feature_definitions.tonality import infer_key_from_pitches
 from ..io.midi import import_midi
 from ..core.representations import Melody
 from .config import _DEFAULT_IDYOM_CONFIGS, _resolve_idyom_corpus
-from ..pipeline.loading import FeatureInput, _is_melody_list
+from ..pipeline.loading import FeatureInput
+
+if TYPE_CHECKING:
+    from ..pipeline.config import Config
 
 
 _MAJOR_KEYS = {
@@ -581,7 +584,6 @@ def _idyom_file_name(melody_num: int) -> str:
 def _cleanup_idyom_temp_output():
     """Clean up any existing IDyOM temporary output directory to prevent conflicts."""
     import shutil
-    from pathlib import Path
 
     idyom_temp_dir = Path("idyom_temp_output")
     if idyom_temp_dir.exists():
