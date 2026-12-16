@@ -23,6 +23,8 @@ from urllib.parse import quote
 
 import pandas as pd
 
+from .feature_conventions import FIDELITY, SAME_QUANTITY_AS, SD_CONVENTIONS, UNVALIDATED
+
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _PACKAGE_DIR.parent.parent
 
@@ -603,7 +605,20 @@ def build_table() -> pd.DataFrame:
     excluded so the table contains only user-facing scalar/sequence feature atoms.
     """
     rows = collect_feature_rows(_iter_documented_features())
-    return to_dataframe(rows)
+    df = to_dataframe(rows)
+    fidelity = [_fidelity_for_python_name(name) for name in df["python_name"]]
+    df["fidelity"] = [status for status, _ in fidelity]
+    df["fidelity_reference"] = [reference for _, reference in fidelity]
+    return df
+
+
+def _fidelity_for_python_name(python_name: str) -> tuple[str, str]:
+    """Fidelity of a documented feature, found by its wide-format column."""
+    suffix = CONTOUR_COMPOSITE_ALIASES.get(python_name, python_name.split(".", 1)[-1])
+    for column, value in FIDELITY.items():
+        if column.split(".", 1)[1] == suffix:
+            return value
+    return UNVALIDATED, ""
 
 
 def count_features() -> int:
@@ -625,6 +640,11 @@ _IDYOM_METADATA_ROW = {
     ),
     "notes": "",
     "references": "Pearce, M. T. (2005). The construction and evaluation of statistical models of melodic structure in music perception and composition.",
+    "sd_convention": "",
+    "same_quantity_as": "",
+    # The values are IDyOM's own output.
+    "fidelity": "matches reference",
+    "fidelity_reference": "IDyOM (run by melody-features)",
 }
 
 
@@ -713,7 +733,19 @@ def get_feature_metadata() -> pd.DataFrame:
     -------
     pd.DataFrame
         Columns: `feature_name`, `family`, `source`, `domain`, `type`,
-        `description`, `notes`, `references`.
+        `description`, `notes`, `references`, and
+
+        - `sd_convention`: ``"sample"`` (divides by n - 1) or
+          ``"population"`` (divides by n) for a standard deviation, empty
+          otherwise (#38);
+        - `same_quantity_as`: another column measuring the same quantity
+          under another toolbox's definition (units, normalisation or binning
+          differ, so the values differ), empty otherwise (#39);
+        - `fidelity`: ``"matches reference"``, ``"known deviation"`` or
+          ``"unvalidated"``, from the package's reference tests (#42);
+        - `fidelity_reference`: the toolboxes the feature was checked
+          against. FANTASTIC features are checked with
+          ``fantastic_parity=True``.
     """
     rows = collect_feature_rows(_iter_documented_features())
 
@@ -731,9 +763,11 @@ def get_feature_metadata() -> pd.DataFrame:
             row.has_corpus_stats_param,
         )
 
+        feature_name = f"{family_key}.{feature_suffix}"
+        fidelity, fidelity_reference = FIDELITY.get(feature_name, (UNVALIDATED, ""))
         records.append(
             {
-                "feature_name": f"{family_key}.{feature_suffix}",
+                "feature_name": feature_name,
                 "family": family_key,
                 "source": row.implementations,
                 "domain": row.domain,
@@ -741,6 +775,10 @@ def get_feature_metadata() -> pd.DataFrame:
                 "description": row.description,
                 "notes": row.notes,
                 "references": row.references,
+                "sd_convention": SD_CONVENTIONS.get(feature_name, ""),
+                "same_quantity_as": SAME_QUANTITY_AS.get(feature_name, ""),
+                "fidelity": fidelity,
+                "fidelity_reference": fidelity_reference,
             }
         )
 
