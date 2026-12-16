@@ -232,6 +232,16 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   `df_simpsons_d`, `df_yules_k`, `df_sichels_s`, `df_honores_h`,
   `tfidf_mean_entropy`, `tfidf_yules_k` and `tfidf_simpsons_d`, completing
   FANTASTIC's 20 m-type corpus features.
+- `get_feature_metadata()` has four new columns (#38, #39, #42):
+  `sd_convention` says whether each standard deviation is the sample SD
+  (n − 1) or the population SD (n); `same_quantity_as` links columns that
+  measure the same quantity under two toolboxes' definitions (e.g.
+  `p1_entropy` and `pitch_entropy`), which differ in units, normalisation
+  or binning and so are not duplicates; `fidelity` ("matches reference",
+  "known deviation" or "unvalidated") and `fidelity_reference` say how
+  each feature compares with the toolbox it reimplements, taken from the
+  reference tests, which fail if the table drifts from them. The feature
+  catalogue shows the fidelity too.
 - Output columns are the union of the features any melody returned, so a
   melody that fails no longer decides the columns, and the first melody is
   no longer computed twice (#21, #41).

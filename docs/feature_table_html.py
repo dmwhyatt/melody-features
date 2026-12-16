@@ -472,6 +472,13 @@ def build_interactive_catalogue_html(df: Optional[pd.DataFrame] = None) -> str:
         df = build_table()
 
     feature_count = len(df)
+    if "fidelity" in df.columns:
+        df = df.copy()
+        df["fidelity"] = [
+            f"{status} ({reference})" if reference else status
+            for status, reference in zip(df["fidelity"], df["fidelity_reference"])
+        ]
+        df = df.drop(columns=["fidelity_reference"])
     df_renamed = df.rename(
         columns={
             "name": "Name",
@@ -480,6 +487,7 @@ def build_interactive_catalogue_html(df: Optional[pd.DataFrame] = None) -> str:
             "description": "Description",
             "type_label": "Type",
             "notes": "Notes",
+            "fidelity": "Fidelity",
         }
     )
 
