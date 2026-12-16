@@ -268,7 +268,9 @@ def syncopicity(melody: Melody) -> float:
        interval does, or for the last note, its sounding duration (#38)
 
     Positions are measured in quarter notes under the tempo map (#36), from
-    time 0 (an anacrusis is not taken into account).
+    the first downbeat: time 0, or the end of the pickup when the melody has
+    an ``anacrusis`` (#38). MIDI files do not record an anacrusis, so pass it
+    to ``load_midi`` or ``Melody.from_notes``.
 
     Parameters
     ----------
@@ -301,8 +303,11 @@ def syncopicity(melody: Melody) -> float:
         beat_duration / 4.0      # Second subdivision
     ]
 
-    starts = melody.beat_starts
-    ends = melody.beat_ends
+    # Measured from the first downbeat, so a pickup sits before 0 and wraps
+    # to the end of the previous bar.
+    downbeat = melody.anacrusis
+    starts = [start - downbeat for start in melody.beat_starts]
+    ends = [end - downbeat for end in melody.beat_ends]
     n_notes = len(starts)
     # How long each note lasts before the next onset; the last note has no
     # next onset, so its own duration is used.

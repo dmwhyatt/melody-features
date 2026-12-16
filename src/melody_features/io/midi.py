@@ -9,7 +9,12 @@ from mido.midifiles.meta import KeySignatureError
 from natsort import natsorted
 
 from ..algorithms.meter_estimation import estimate_meter, meter_to_time_signature
-from ..core.representations import DEFAULT_TEMPO, Melody, build_midi_sequence_string
+from ..core.representations import (
+    DEFAULT_TEMPO,
+    Melody,
+    build_midi_sequence_string,
+    validate_anacrusis,
+)
 from ..utils.validation import MAX_LEGATO_OVERLAP, trim_legato_overlaps
 from ..utils.warnings import quiet_melody_warnings
 
@@ -74,6 +79,7 @@ def import_midi(
     midi_file: str,
     track: Optional[Union[int, str]] = None,
     max_legato_overlap: float = MAX_LEGATO_OVERLAP,
+    anacrusis: float = 0.0,
 ) -> dict:
     """Import a MIDI file and return a dictionary with melody data.
 
@@ -91,6 +97,10 @@ def import_midi(
         most this many quarter notes (default 0.125, a 1/32 note) is cut back
         to end where the next begins. Larger overlaps are kept, so the melody
         is still treated as polyphonic. Pass 0 to keep every overlap (#37).
+    anacrusis : float, optional
+        Length of the pickup before the first full bar, in quarter notes
+        (default 0). MIDI files do not record it; it sets where
+        ``syncopicity`` places the bar lines (#38).
 
     Returns
     -------
@@ -107,8 +117,11 @@ def import_midi(
     ------
     TrackSelectionError
         If ``track`` names a track the file does not have.
+    ValueError
+        If ``anacrusis`` is negative or not a finite number.
     """
     logger = logging.getLogger("melody_features")
+    anacrusis = validate_anacrusis(anacrusis)
 
     try:
         # Parse the MIDI file
@@ -155,6 +168,7 @@ def import_midi(
             "key_signature_info": key_sig_info,
             "total_duration": total_duration,
             "max_legato_overlap": max_legato_overlap,
+            "anacrusis": anacrusis,
         }
 
     except TrackSelectionError:
@@ -171,6 +185,7 @@ def load_midi(
     midi_file: Union[str, os.PathLike],
     track: Optional[Union[int, str]] = None,
     max_legato_overlap: float = MAX_LEGATO_OVERLAP,
+    anacrusis: float = 0.0,
 ) -> Optional[Melody]:
     """Load a single MIDI file as a :class:`~melody_features.core.representations.Melody`.
 
@@ -182,13 +197,18 @@ def load_midi(
         Which track to analyse; see :func:`import_midi`.
     max_legato_overlap : float, optional
         Overlaps to trim, in quarter notes; see :func:`import_midi`.
+    anacrusis : float, optional
+        Pickup length in quarter notes; see :func:`import_midi`.
 
     Returns
     -------
     Melody or None
         Loaded melody, or None if import failed
     """
-    melody_data = import_midi(str(midi_file), track=track, max_legato_overlap=max_legato_overlap)
+    melody_data = import_midi(
+        str(midi_file), track=track, max_legato_overlap=max_legato_overlap,
+        anacrusis=anacrusis,
+    )
     if melody_data is None:
         return None
     try:

@@ -226,8 +226,13 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   2.0.0, and a `FutureWarning` is raised when the old default changed the
   result (#39):
   - `nan_for_undefined=True`: values a melody has no result for are NaN
-    instead of 0.0 or None. Features' own sentinel values follow in later
-    changes.
+    instead of 0.0, None or the feature's own sentinel: -1 for `referent`;
+    -1.0 for `proportion_inscale`, `melodic_embellishment`,
+    `melodic_large_intervals`, `variable_melodic_intervals`,
+    `direction_of_melodic_motion` and the interval-proportion helpers; 5.0
+    for `compltrans` and the `complebm` features. Called on their own,
+    these features still return the sentinel (an `int`/`float` that
+    `melody_features.feature_utils.is_undefined` recognises).
   - `one_row_per_input=True`: one row per input, in the order given (a
     directory is naturally sorted), with a `status` column (`ok`,
     `skipped_polyphonic`, `skipped_not_midi`, `load_failed`,
@@ -235,6 +240,12 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   - `return_empty_dataframe=True`: an empty DataFrame instead of None when
     nothing can be analysed.
   - `scalars_only=True`: leave out dict, list and array columns.
+- `anacrusis` (the pickup length in quarter notes, default 0) for
+  `Melody.from_notes`, `load_midi` and `import_midi`, and
+  `Melody.anacrusis`. `syncopicity` measures metrical positions from the
+  first downbeat, so a melody with a pickup is no longer read as shifted
+  by it. MIDI files do not record an anacrusis, so the default keeps the
+  1.3.4 results (#38).
 - `fantastic_parity=True` in `get_all_features` and the FANTASTIC feature
   functions reproduces FANTASTIC 1.0's R code, quirks included: phrases of 3
   to 23 notes only, summary features averaged over phrases, and the R code's

@@ -18,6 +18,7 @@ from .pitch_interval import _ivdist1_vector, pitch_interval
 from ..core.representations import Melody
 from ..utils.stats import distribution_entropy, midi_toolbox_entropy, shannon_entropy
 from .timing import _durdist1_vector
+from ..feature_utils import undefined
 
 
 _MUST_TOKENIZER = MustTokenizer()
@@ -481,7 +482,7 @@ def _complebm(melody: Melody, method: str = 'o') -> float:
     Eerola & North (2000)
     """
     if not melody.pitches or len(melody.pitches) < 2:
-        return 5.0
+        return undefined(5.0)
 
     method = method.lower()
     if method not in ('p', 'r', 'o'):
