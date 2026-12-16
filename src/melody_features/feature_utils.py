@@ -8,6 +8,53 @@ from typing import Optional, Sequence
 import numpy as np
 
 
+class _Undefined:
+    """Marks a feature value that is undefined for the melody (#39).
+
+    Features that have no result for a melody (an empty melody, one note, no
+    intervals) return their 1.3.4 sentinel (-1, -1.0 or 5.0) wrapped in this
+    marker. It is an ``int`` or ``float`` subclass, so it compares, prints and
+    computes as the sentinel; ``get_all_features`` reports it as the plain
+    sentinel by default and as NaN with ``nan_for_undefined=True``.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return repr(self.plain())
+
+    def plain(self):
+        """The sentinel as a plain int or float."""
+        return self._base(self)
+
+    def __reduce__(self):
+        return (undefined, (self.plain(),))
+
+
+class _UndefinedFloat(_Undefined, float):
+    __slots__ = ()
+    _base = float
+
+
+class _UndefinedInt(_Undefined, int):
+    __slots__ = ()
+    _base = int
+
+
+def undefined(sentinel):
+    """``sentinel`` marked as an undefined feature value (see :class:`_Undefined`)."""
+    if isinstance(sentinel, bool) or not isinstance(sentinel, (int, float)):
+        raise TypeError(f"sentinel must be an int or float, got {sentinel!r}")
+    if isinstance(sentinel, int):
+        return _UndefinedInt(sentinel)
+    return _UndefinedFloat(sentinel)
+
+
+def is_undefined(value) -> bool:
+    """Whether a feature value is an undefined marker from :func:`undefined`."""
+    return isinstance(value, _Undefined)
+
+
 def ioi_from_starts(starts: list[float]) -> list[float]:
     """Inter-onset intervals from consecutive onset times."""
     if len(starts) < 2:

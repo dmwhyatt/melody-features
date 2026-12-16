@@ -20,6 +20,7 @@ from ..feature_utils import mean_and_std, population_mean_and_std
 from ..algorithms.melodic_attraction import melodic_attraction_vector
 from ..algorithms.mobility import mobility_vector
 from ..utils.stats import finite_values
+from ..feature_utils import undefined
 
 
 __all__ = [
@@ -306,9 +307,9 @@ def melodic_embellishment(
         Returns -1.0 if input is None, 0.0 if input is empty.
     """
     if not pitches or not starts or not ends:
-        return -1.0
+        return undefined(-1.0)
     if len(pitches) != len(starts) or len(starts) != len(ends):
-        return -1.0
+        return undefined(-1.0)
     if len(pitches) == 0:
         return 0.0
 
@@ -621,7 +622,7 @@ def compltrans(melody: Melody) -> float:
     Simonton (1984)
     """
     if not melody.pitches or len(melody.pitches) < 2:
-        return 5.0  # Return neutral originality for edge cases
+        return undefined(5.0)  # Return neutral originality for edge cases
     
     melody_pitch_classes = [pitch % 12 for pitch in melody.pitches]
     
@@ -638,7 +639,7 @@ def compltrans(melody: Melody) -> float:
     total_melody_transitions = len(melody_pitch_classes) - 1
     
     if total_melody_transitions == 0:
-        return 5.0
+        return undefined(5.0)
     
     average_transition_probability = total_weighted_probability / total_melody_transitions
     inverted_probability = average_transition_probability * -1.0
