@@ -3,7 +3,7 @@
 All notable changes to melody-features are recorded here. Earlier versions are
 described in the [GitHub release notes](https://github.com/dmwhyatt/melody-features/releases).
 
-## [1.4.0] - Unreleased
+## [1.4.0] - 2026-12-16
 
 ### Fixed
 
