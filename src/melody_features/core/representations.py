@@ -182,6 +182,17 @@ def build_midi_data(
     }
 
 
+def validate_anacrusis(anacrusis) -> float:
+    """Check an anacrusis length (quarter notes): a finite number, 0 or more."""
+    try:
+        value = float(anacrusis)
+    except (TypeError, ValueError):
+        raise ValueError(f"anacrusis must be a number of quarter notes, got {anacrusis!r}") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"anacrusis must be finite and not negative, got {anacrusis!r}")
+    return value
+
+
 class Melody:
     """Melody representation backed by parallel note lists.
 
@@ -202,19 +213,25 @@ class Melody:
         melody_id: str = "",
         time_signature: str = "4/4",
         tempo_changes: Optional[list[tuple[float, float]]] = None,
+        anacrusis: float = 0.0,
     ) -> "Melody":
-        """Construct a melody from parallel note lists without reading MIDI."""
-        return cls(
-            build_midi_data(
-                pitches,
-                starts,
-                ends,
-                melody_id=melody_id,
-                tempo=tempo,
-                time_signature=time_signature,
-                tempo_changes=tempo_changes,
-            )
+        """Construct a melody from parallel note lists without reading MIDI.
+
+        ``anacrusis`` is the length of the pickup before the first full bar, in
+        quarter notes (default 0): the first downbeat is that far from time 0.
+        It sets where ``syncopicity`` places the bar lines (#38).
+        """
+        midi_data = build_midi_data(
+            pitches,
+            starts,
+            ends,
+            melody_id=melody_id,
+            tempo=tempo,
+            time_signature=time_signature,
+            tempo_changes=tempo_changes,
         )
+        midi_data["anacrusis"] = validate_anacrusis(anacrusis)
+        return cls(midi_data)
 
     def __init__(self, midi_data: dict, tempo: float = None):
         """Initialize a Melody object from MIDI sequence data.
@@ -416,6 +433,16 @@ class Melody:
             list[tuple[float, float]]: List of (time_in_seconds, tempo_in_bpm) tuples
         """
         return self._tempo_changes
+
+    @property
+    def anacrusis(self) -> float:
+        """Length of the pickup before the first full bar, in quarter notes.
+
+        0 (the default) puts the first downbeat at time 0. Set it with
+        ``Melody.from_notes(..., anacrusis=...)`` or
+        ``load_midi(..., anacrusis=...)``; MIDI files do not record it (#38).
+        """
+        return float(self._midi_data.get("anacrusis", 0.0) or 0.0)
 
     @property
     def beat_starts(self) -> list[float]:

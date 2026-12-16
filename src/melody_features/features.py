@@ -455,6 +455,8 @@ import logging
 import time
 from typing import Dict, List, Optional, Tuple, Union, Literal, Any
 
+from .feature_utils import is_undefined
+
 import mido
 import numpy as np
 import pandas as pd
@@ -1154,10 +1156,15 @@ def get_all_features(
         CPU core, -2 all cores but one, and so on. With 1, or with a single
         melody, no worker pool is started.
     nan_for_undefined : bool
-        If True, a feature that has no value for a melody (it raised, or
-        returned nothing) is NaN. If False (the 1.3.4 behaviour, and the
-        default until 2.0.0), a missing value is 0.0 and a feature that
-        raised is None (default: False)
+        If True, a feature that has no value for a melody (it raised,
+        returned nothing, or has no result for the melody, e.g.
+        ``direction_of_melodic_motion`` of a one-note melody) is NaN. If False
+        (the 1.3.4 behaviour, and the default until 2.0.0), a missing value
+        is 0.0, a feature that raised is None, and a feature with no result
+        gives its own sentinel value (-1, -1.0 for ``referent``,
+        ``proportion_inscale``, the interval proportions and
+        ``melodic_embellishment``; 5.0 for ``compltrans`` and the
+        ``complebm`` features) (default: False)
     one_row_per_input : bool
         If True, the output has one row per input, in the caller's order for
         a list (a directory is naturally sorted), with a `status` column:
@@ -1343,6 +1350,10 @@ def get_all_features(
                     n_undefined += 1
                     if nan_for_undefined:
                         row[i] = nan
+                elif is_undefined(value):
+                    # A feature's own sentinel for "no result" (-1, -1.0, 5.0).
+                    n_undefined += 1
+                    row[i] = nan if nan_for_undefined else value.plain()
         elif one_row_per_input:
             if status == STATUS_OK:
                 status = STATUS_EXTRACTION_FAILED
@@ -1355,7 +1366,7 @@ def get_all_features(
     if n_undefined and not nan_for_undefined:
         _warn_future_default(
             f"{n_undefined} feature values are undefined for their melody and are "
-            "reported as 0.0 or None",
+            "reported as 0.0, None or a sentinel value such as -1",
             "report them as NaN",
             "nan_for_undefined=True",
         )

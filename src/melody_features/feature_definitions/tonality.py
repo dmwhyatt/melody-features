@@ -10,6 +10,7 @@ from .expectation import _get_key_distances
 from ..feature_decorators import fantastic, idyom, midi_toolbox, novel, partitura, pitch, tonality
 from ..core.representations import Melody
 from ..algorithms.tonal_tension import ALPHA, BETA, DEFAULT_WEIGHTS, SCALE_FACTOR, estimate_tonaltension
+from ..feature_utils import undefined
 
 
 __all__ = [
@@ -361,7 +362,7 @@ def referent(
         key_finding_algorithm=key_finding_algorithm,
     )
     if not resolved_key:
-        return -1
+        return undefined(-1)
     key_name = resolved_key.split()[0]
     key_distances = _get_key_distances()
     return key_distances.get(key_name, -1)
@@ -929,7 +930,7 @@ def proportion_inscale(
         key_finding_algorithm=key_finding_algorithm,
     )
     if not inscale_vals:
-        return -1.0
+        return undefined(-1.0)
     return sum(inscale_vals) / len(inscale_vals)
 
 @novel
@@ -1160,7 +1161,7 @@ def get_tonality_features(
         tonality_features["key"] = key_for_features
         tonality_features["mode"] = key_for_features.split()[1]
     else:
-        tonality_features["referent"] = -1
+        tonality_features["referent"] = undefined(-1)
         tonality_features["inscale"] = []
         tonality_features["key"] = "unknown"
         tonality_features["mode"] = "unknown"
@@ -1188,7 +1189,7 @@ def get_tonality_features(
         melody,
         key_estimation=key_estimation,
         key_finding_algorithm=key_finding_algorithm,
-    ) if pitches else -1.0
+    ) if pitches else undefined(-1.0)
 
     tension_dict = estimate_tonaltension(
         melody,

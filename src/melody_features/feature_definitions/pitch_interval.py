@@ -16,6 +16,7 @@ from ..feature_decorators import fantastic, interval, jsymbolic, midi_toolbox, n
 from ..feature_histogram import create_melodic_interval_histogram
 from ..algorithms.meter_estimation import duration_accent
 from ..utils.stats import get_mode, range_func
+from ..feature_utils import undefined
 
 
 __all__ = [
@@ -650,7 +651,7 @@ def melodic_large_intervals(pitches: list[int]) -> float:
     """
     intervals = pitch_interval(pitches)
     if not intervals:
-        return -1.0
+        return undefined(-1.0)
     large_intervals = sum(1 for interval in intervals if abs(interval) >= 13)
     return float(large_intervals / len(intervals) if intervals else 0.0)
 
@@ -671,7 +672,7 @@ def variable_melodic_intervals(pitches: list[int], interval_level: Union[int, li
     """
     intervals = pitch_interval(pitches)
     if not intervals:
-        return -1.0
+        return undefined(-1.0)
     if isinstance(interval_level, int):
         target_intervals = sum(
             1 for interval in intervals if abs(interval) == interval_level
@@ -861,7 +862,7 @@ def direction_of_melodic_motion(pitches: list[int]) -> float:
     """
     intervals = pitch_interval(pitches)
     if not intervals:
-        return -1.0
+        return undefined(-1.0)
 
     ups = 0
     downs = 0

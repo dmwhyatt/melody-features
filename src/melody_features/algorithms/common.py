@@ -12,6 +12,8 @@ from typing import Optional
 
 import numpy as np
 
+from ..feature_utils import undefined
+
 
 
 def rank_values(values: list[float], descending: bool = False) -> list[float]:
@@ -352,7 +354,7 @@ def arpeggiation_proportion(pitch_values: list[float]) -> float:
     -1.0
     """
     if pitch_values is None:
-        return -1.0
+        return undefined(-1.0)
 
     # Calculate differences between consecutive pitches
     intervals = []
@@ -410,7 +412,7 @@ def chromatic_motion_proportion(pitch_values: list[float]) -> float:
     -1.0
     """
     if pitch_values is None:
-        return -1.0
+        return undefined(-1.0)
 
     # Calculate differences between consecutive pitches
     intervals = []
@@ -454,7 +456,7 @@ def stepwise_motion_proportion(pitch_values: list[float]) -> float:
     -1.0
     """
     if pitch_values is None:
-        return -1.0
+        return undefined(-1.0)
 
     # Calculate differences between consecutive pitches
     intervals = []
@@ -600,15 +602,15 @@ def melodic_embellishment_proportion(
     0.25
     """
     if any([pitch_values is None, note_starts is None, note_ends is None]):
-        return -1.0
+        return undefined(-1.0)
 
     # Calculate the duration of each note
     if len(note_starts) != len(note_ends):
-        return -1.0
+        return undefined(-1.0)
     try:
         note_durations = [end - start for start, end in zip(note_starts, note_ends)]
     except (TypeError, ValueError):
-        return -1.0
+        return undefined(-1.0)
     # Count embellished notes (notes surrounded by shorter notes)
     embellished = 0
     for i in range(1, len(note_durations) - 1):
