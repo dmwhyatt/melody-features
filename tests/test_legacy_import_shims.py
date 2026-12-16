@@ -123,3 +123,19 @@ def test_legacy_v107_feature_import_bundle():
     assert callable(meter_to_time_signature)
     assert callable(closure)
     assert callable(proximity)
+
+
+def test_legacy_shim_star_import_and_patching_reach_the_real_module():
+    import melody_features  # noqa: F401
+    from unittest import mock
+
+    import melody_features.algorithms.narmour as real
+
+    namespace = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        exec("from melody_features.narmour import *", namespace)
+        assert namespace["closure"] is real.closure
+        with mock.patch("melody_features.narmour.closure", return_value=-1):
+            assert real.closure([60, 62, 64]) == -1
+    assert real.closure is namespace["closure"]

@@ -82,6 +82,14 @@ def quiet_melody_warnings(func):
 
     The filters are installed inside ``warnings.catch_warnings()``, so the
     caller's filters are restored when ``func`` returns (#42).
+
+    Before Python 3.14, ``catch_warnings`` saves and restores the single
+    process-wide filter list, so it is not thread-safe: if these functions
+    run at the same time in several threads, one thread's exit can restore
+    filters while another is still running. Warning output may then be
+    noisier or quieter than expected; feature values are unaffected. Use
+    processes (``get_all_features(n_jobs=...)``) rather than threads, or call
+    :func:`suppress_common_melody_warnings` once before starting threads.
     """
 
     @functools.wraps(func)

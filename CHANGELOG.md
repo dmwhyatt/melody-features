@@ -313,7 +313,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   and the corpus helpers) still silence pretty_midi's and pkg_resources'
   noise, but only while they run (#42). The pre-1.4.0 module paths (for
   example `melody_features.narmour`) still work and now warn when a name is
-  read from them, rather than all at once on import.
+  read from them, rather than all at once on import. Before Python 3.14 the
+  scoped filters are not thread-safe (a limitation of
+  `warnings.catch_warnings`); this affects only which warnings are shown.
 - Licensing follows the usual layout: `LICENSE` (MIT) covers the package,
   and `THIRD_PARTY_NOTICES.md` gives the source, copyright holder and licence
   of each bundled part that keeps its own terms (the code adapted from

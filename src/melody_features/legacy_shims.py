@@ -47,10 +47,29 @@ class _LegacyShimModule(types.ModuleType):
         return importlib.import_module(self.__dict__["_shim_target"])
 
     def __getattr__(self, name: str) -> Any:
+        if name == "__all__":
+            # `from <old path> import *` copies the target's public names.
+            warn_legacy_import_shim(self.__name__, self.__dict__["_shim_target"], stacklevel=3)
+            target = self._target()
+            return list(
+                getattr(target, "__all__", None)
+                or [key for key in vars(target) if not key.startswith("_")]
+            )
+        if name == "__file__":
+            return getattr(self._target(), name)
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         warn_legacy_import_shim(self.__name__, self.__dict__["_shim_target"], stacklevel=3)
         return getattr(self._target(), name)
+
+    # Writes go to the real module, as when the old path was an alias of it,
+    # so `mock.patch("melody_features.narmour.closure")` patches the function
+    # the package actually calls.
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._target(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(self._target(), name)
 
     def __dir__(self) -> List[str]:
         return dir(self._target())
