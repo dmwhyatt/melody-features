@@ -136,6 +136,10 @@ def test_legacy_shim_star_import_and_patching_reach_the_real_module():
         warnings.simplefilter("ignore", DeprecationWarning)
         exec("from melody_features.narmour import *", namespace)
         assert namespace["closure"] is real.closure
-        with mock.patch("melody_features.narmour.closure", return_value=-1):
+        # patch.object: on Python 3.10, mock.patch("melody_features.narmour...")
+        # resolves the path through package attributes, which the shims
+        # never set (before or after 1.4.0).
+        shim = sys.modules["melody_features.narmour"]
+        with mock.patch.object(shim, "closure", return_value=-1):
             assert real.closure([60, 62, 64]) == -1
     assert real.closure is namespace["closure"]
