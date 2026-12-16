@@ -38,7 +38,7 @@ jobs:
     - name: Run IDyOM tests
       run: >
         docker run --rm -e MELODY_FEATURES_REQUIRE_IDYOM=1 melody-features-idyom
-        bash -c 'pip install -q "hypothesis>=6.100" &&
+        bash -c 'pip install -q "hypothesis>=6.100" "pytest>=8.0.0" &&
         python -m pytest tests/test_idyom_e2e.py tests/test_idyom.py
         tests/test_idyom_setup.py tests/test_idyom_corpus_config.py
         -o addopts="--import-mode=importlib" -rs'

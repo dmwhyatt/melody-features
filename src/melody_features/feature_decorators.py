@@ -120,7 +120,8 @@ melsim = _create_feature_decorator(
 
 jsymbolic = _create_feature_decorator(
     FeatureSource.JSYMBOLIC,
-    "McKay, C., & Fujinaga, I. (2006). jSymbolic: A Feature Extractor for MIDI Files."
+    "McKay, C., Cumming, J., & Fujinaga, I. (2018). jSymbolic 2.2: Extracting Features "
+    "from Symbolic Music for use in Musicological and MIR Research."
 )
 
 simile = _create_feature_decorator(

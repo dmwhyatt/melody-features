@@ -11,7 +11,7 @@ from ..feature_decorators import absolute, fantastic, jsymbolic, midi_toolbox, p
 from ..feature_histogram import PitchHistogram
 from ..algorithms.pitch_spelling import estimate_spelling_from_melody as _estimate_spelling_from_melody
 from ..core.representations import Melody
-from ..feature_utils import mean_and_std, population_mean_and_std, prevalence_of_mode, relative_prevalence_top_two
+from ..feature_utils import mean_and_std, prevalence_of_mode, relative_prevalence_top_two
 from ..utils.stats import finite_values, get_mode, range_func
 
 

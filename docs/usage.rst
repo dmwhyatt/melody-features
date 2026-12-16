@@ -94,6 +94,39 @@ Lower-level import (dict, not Melody)
 Use :func:`~melody_features.io.midi.load_midi` unless you specifically need the
 raw dictionary.
 
+Input assumptions
+~~~~~~~~~~~~~~~~~
+
+The features assume one monophonic line. When a MIDI file is read, 1.4.0
+does the following:
+
+* **Track.** Drum tracks are skipped. If several pitched tracks have notes,
+  the first is analysed and a warning names the others. Pass ``track=`` (an
+  index or a track name) to :func:`~melody_features.io.midi.load_midi` or
+  :func:`~melody_features.io.midi.import_midi` to choose another.
+* **Note order and overlaps.** Notes are sorted by onset. A note that
+  overlaps the next by at most ``max_legato_overlap`` quarter notes (0.125
+  by default) is trimmed to end where the next begins, as legato playing
+  often leaves small overlaps. Larger overlaps are kept, so the melody is
+  still reported as polyphonic.
+* **Tempo.** Onsets and durations follow the file's tempo map. A file with
+  no tempo event is read at 120 BPM.
+* **Metre.** The time signature is read from the file. If there is none, the
+  metre is estimated from the notes.
+* **Key.** Tonal features infer the key from the pitches by default
+  (``Config.key_estimation="always_infer"``), ignoring any key signature in
+  the file. Use ``"infer_if_necessary"`` or ``"always_read_from_file"`` to
+  use the key signature instead.
+* **Phrases.** FANTASTIC-style phrase features split the melody where the
+  gap between onsets exceeds ``phrase_gap``, 1.5 quarter notes by default.
+* **Upbeat.** An anacrusis is not detected: beat positions count from the
+  first note. If the first note is a pickup, pass ``anacrusis=`` (its length
+  in quarter notes) when loading, and syncopicity measures beats from the
+  first barline instead.
+
+The bundled Essen corpus files carry no phrase marks, mode or note spelling
+from the original encodings: phrases, key and spelling are all estimated.
+
 Directory of MIDI files
 ~~~~~~~~~~~~~~~~~~~~~~~
 

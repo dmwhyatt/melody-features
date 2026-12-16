@@ -1,6 +1,7 @@
 """Legacy top-level import paths kept for backward compatibility."""
 
 import importlib
+import subprocess
 import sys
 import warnings
 
@@ -57,15 +58,35 @@ def test_legacy_shim_exports_and_warns(module_name: str, attr: str, new_module: 
         warnings.simplefilter("always", category=DeprecationWarning)
         register_legacy_shim(module_name, new_module)
         module = importlib.import_module(module_name)
+    # Importing the old path alone is silent; reading a name from it warns.
+    assert not caught
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", category=DeprecationWarning)
+        value = getattr(module, attr)
     assert any(module_name in str(record.message) for record in caught)
-    assert getattr(module, attr) is not None
+    assert value is getattr(importlib.import_module(new_module), attr)
     # Do not reload: shims alias shared modules (e.g. core.representations); reload
     # would replace Melody and break isinstance checks in later tests.
-    reset_legacy_shim_warnings_for_tests()
     with warnings.catch_warnings(record=True) as caught_again:
         warnings.simplefilter("always", category=DeprecationWarning)
-        importlib.import_module(module_name)
+        getattr(module, attr)
     assert not caught_again
+    reset_legacy_shim_warnings_for_tests()
+
+
+def test_package_import_is_silent_and_leaves_warning_filters_alone():
+    """#42: importing melody_features emits nothing and installs no filters."""
+    code = (
+        "import warnings\n"
+        "before = list(warnings.filters)\n"
+        "with warnings.catch_warnings(record=True) as caught:\n"
+        "    warnings.simplefilter('always')\n"
+        "    import melody_features\n"
+        "assert warnings.filters == before, 'filters changed'\n"
+        "own = [str(w.message) for w in caught if 'melody_features' in w.filename]\n"
+        "assert not own, own\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_all_legacy_targets_registered_on_package_import():
@@ -102,3 +123,23 @@ def test_legacy_v107_feature_import_bundle():
     assert callable(meter_to_time_signature)
     assert callable(closure)
     assert callable(proximity)
+
+
+def test_legacy_shim_star_import_and_patching_reach_the_real_module():
+    import melody_features  # noqa: F401
+    from unittest import mock
+
+    import melody_features.algorithms.narmour as real
+
+    namespace = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        exec("from melody_features.narmour import *", namespace)
+        assert namespace["closure"] is real.closure
+        # patch.object: on Python 3.10, mock.patch("melody_features.narmour...")
+        # resolves the path through package attributes, which the shims
+        # never set (before or after 1.4.0).
+        shim = sys.modules["melody_features.narmour"]
+        with mock.patch.object(shim, "closure", return_value=-1):
+            assert real.closure([60, 62, 64]) == -1
+    assert real.closure is namespace["closure"]

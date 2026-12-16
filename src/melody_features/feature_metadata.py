@@ -1,7 +1,7 @@
 """Shared metadata for melodic features: name, source, type, family, description.
 
 This module is the single source of truth for feature metadata used both by
-the Quarto documentation table (`docs/quarto_table_build.py`) and by the
+the documentation's feature catalogue (`docs/feature_table_html.py`) and by the
 package-level :func:`get_feature_metadata` API, which lets users join
 per-feature metadata (source, family, domain, type, description) onto a long
 format feature table by `feature_name`.

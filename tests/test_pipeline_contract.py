@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import math
-import shutil
 import warnings
 from pathlib import Path
 from unittest.mock import patch
@@ -21,8 +20,7 @@ import pytest
 
 from melody_features import features as F
 from melody_features.core.representations import Melody
-from melody_features.io.midi import load_midi
-from tests.test_known_issues import FIXTURES, write_midi
+from tests.test_known_issues import write_midi
 
 QUIET = logging.CRITICAL
 

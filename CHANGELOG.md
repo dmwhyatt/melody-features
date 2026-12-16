@@ -3,7 +3,7 @@
 All notable changes to melody-features are recorded here. Earlier versions are
 described in the [GitHub release notes](https://github.com/dmwhyatt/melody-features/releases).
 
-## [Unreleased]
+## [1.4.0] - Unreleased
 
 ### Fixed
 
@@ -197,6 +197,23 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   mean of the notes in between. The polynomial contour selects powers by
   stepwise BIC in both directions, as FANTASTIC does, and a melody on one
   pitch gives zeros. The step contour reads durations from the tempo map.
+- melsim: every call now goes through one fixed R script
+  (`melsim_wrapper/melsim_batch.R`) that reads file paths, note lists and
+  measure names from a JSON file, so any UTF-8 file name works, including
+  ones with quotes, backslashes, newlines or non-ASCII characters (#32). A
+  file name that is not valid UTF-8 raises a ValueError. The R packages now
+  include jsonlite, and `install_dependencies()` raises if a package is
+  still missing afterwards.
+- melsim: a missing or unreadable file, an unknown measure or an undefined
+  score in a batch no longer discards the other scores. Each comparison gets
+  its own result in order; failed ones are left out of the result dict and
+  logged with R's reason. Scores are checked on the way back and keep full
+  precision (the batch path previously rounded to 4 decimal places) (#31).
+- melsim: a single comparison raises `RuntimeError` with R's reason when it
+  cannot run, and returns NaN with a warning when melsim gives no score.
+- melsim: works with melsim 0.13, whose `read_midi` returns a list.
+- melsim: temporary R files are written to a private temporary directory,
+  not into the installed package.
 
 ### Added
 
@@ -265,6 +282,8 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - Output columns are the union of the features any melody returned, so a
   melody that fails no longer decides the columns, and the first melody is
   no longer computed twice (#21, #41).
+- `melody_features.__version__`, read from the installed package's
+  metadata.
 
 ### Changed
 
@@ -284,26 +303,30 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   transpose to C first (#38).
 - Python 3.10 or later is now required; 3.9 reached end of life in
   October 2025. CI now tests Python 3.10–3.13 on Linux and 3.12 on macOS.
-
-### Fixed
-
-- melsim: every call now goes through one fixed R script
-  (`melsim_wrapper/melsim_batch.R`) that reads file paths, note lists and
-  measure names from a JSON file, so any UTF-8 file name works, including
-  ones with quotes, backslashes, newlines or non-ASCII characters (#32). A
-  file name that is not valid UTF-8 raises a ValueError. The R packages now
-  include jsonlite, and `install_dependencies()` raises if a package is
-  still missing afterwards.
-- melsim: a missing or unreadable file, an unknown measure or an undefined
-  score in a batch no longer discards the other scores. Each comparison gets
-  its own result in order; failed ones are left out of the result dict and
-  logged with R's reason. Scores are checked on the way back and keep full
-  precision (the batch path previously rounded to 4 decimal places) (#31).
-- melsim: a single comparison raises `RuntimeError` with R's reason when it
-  cannot run, and returns NaN with a warning when melsim gives no score.
-- melsim: works with melsim 0.13, whose `read_midi` returns a list.
-- melsim: temporary R files are written to a private temporary directory,
-  not into the installed package.
+- Runtime dependencies are only what the package imports. Jupyter,
+  Matplotlib, pytest, pytest-cov, pytest-env, setuptools and PyYAML are no
+  longer installed with it: the test and lint tools are in the `[dev]` extra
+  and the notebooks' tools in `[notebooks]` (#42). IDyOM's and melsim's
+  dependencies are unchanged.
+- Importing melody_features no longer changes the process's warning filters
+  or emits warnings. The batch functions (`get_all_features`, `load_midi`
+  and the corpus helpers) still silence pretty_midi's and pkg_resources'
+  noise, but only while they run (#42). The pre-1.4.0 module paths (for
+  example `melody_features.narmour`) still work and now warn when a name is
+  read from them, rather than all at once on import. Before Python 3.14 the
+  scoped filters are not thread-safe (a limitation of
+  `warnings.catch_warnings`); this affects only which warnings are shown.
+- Licensing follows the usual layout: `LICENSE` (MIT) covers the package,
+  and `THIRD_PARTY_NOTICES.md` gives the source, copyright holder and licence
+  of each bundled part that keeps its own terms (the code adapted from
+  Partitura, Apache-2.0; the Essen files, CC BY-SA 4.0; the Pearce (2018)
+  corpus, licence pending), with the licence texts in `LICENSES/`. All of
+  them are installed with the package, whose licence is declared as
+  `MIT AND Apache-2.0 AND CC-BY-SA-4.0`.
+- The jSymbolic citation is McKay, Cumming & Fujinaga (2018), for jSymbolic 2.2.
+- Removed files left over from the Quarto feature table
+  (`_quarto.yml`, `docs/quarto_table_build.py` and its no-op workflow); the
+  Sphinx feature catalogue replaces them.
 
 ### Testing
 
@@ -324,6 +347,9 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
 - CI runs the melsim tests against real R and melsim (pinned), and runs
   IDyOM end to end in the repository's Docker image on changes to the IDyOM
   code (#42).
+- CI runs ruff (pyflakes rules) over the package and tests; unused imports
+  and two unused variables were removed, and a missing type-checking import
+  in the IDyOM runner was added.
 
 ## [1.3.4] - 2026-11-18
 

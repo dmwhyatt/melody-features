@@ -122,7 +122,6 @@ def _per_file_table(inputs: list[str]) -> dict:
 
 
 def compute() -> dict:
-    import melody_features as mf
     from importlib.metadata import version
 
     return {

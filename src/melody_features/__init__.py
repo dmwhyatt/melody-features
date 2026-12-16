@@ -2,6 +2,15 @@
 A Python package for computing tonnes of melodic features found in computational musicology literature.
 """
 
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _version
+
+try:
+    __version__ = _version("melody-features")
+except _PackageNotFoundError:  # running from a source tree that is not installed
+    __version__ = "0+unknown"
+del _version, _PackageNotFoundError
+
 from .corpus import (
     essen_corpus,  # noqa: F401
     pearce_default_idyom,  # noqa: F401

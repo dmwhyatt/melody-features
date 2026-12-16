@@ -39,8 +39,12 @@ For running tests and building documentation:
 .. code-block:: bash
 
    pip install -e ".[dev]"
-   pip install -r requirements.txt
    pip install -r docs/requirements.txt
+
+``[dev]`` adds pytest, Hypothesis and ruff. The example notebooks need
+``pip install -e ".[notebooks]"`` (Jupyter and Matplotlib), which are no
+longer installed with the package itself. ``requirements.txt`` pins the
+runtime dependencies for the Docker image and the docs deployment.
 
 Verify the Python package
 -------------------------

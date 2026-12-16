@@ -8,7 +8,6 @@ by main tests, including corpus feature generation and IDyOM integration.
 import pytest
 import tempfile
 import os
-import json
 from pathlib import Path
 from unittest.mock import patch
 

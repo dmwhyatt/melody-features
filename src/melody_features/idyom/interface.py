@@ -407,7 +407,7 @@ if __name__ == "__main__":
             for file_path in essen_files:
                 shutil.copy2(file_path, temp_dir)
             
-            logger.info(f"--- Running IDyOM on first 10 files from Essen corpus ---")
+            logger.info("--- Running IDyOM on first 10 files from Essen corpus ---")
             logger.info(f"Using temporary directory: {temp_dir}")
             
             result_path = run_idyom(

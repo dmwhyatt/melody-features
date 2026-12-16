@@ -254,12 +254,14 @@ def syncopicity(melody: Melody) -> float:
     Syncopicity measures the degree to which notes occur off the main metrical grid
     but are long enough to span across metric boundaries. This calculates syncopations at 
     four metric levels:
+
     1) Half bar level
     2) Beat level  
     3) First subdivision (half-beat)
     4) Second subdivision (quarter-beat)
     
     An event is considered syncopated at a given level if:
+
     1) It does not fall on a grid point of this level
     2) It falls on a grid point of the next lower level
     3) It lasts beyond the next lower level's time unit: its inter-onset

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import warnings
 
 _LEGACY_SHIM_WARNED: set[str] = set()
@@ -17,6 +18,7 @@ def warn_legacy_import_shim(
     new_module: str,
     *,
     remove_in: str = "2.0.0",
+    stacklevel: int = 2,
 ) -> None:
     """Emit a one-time deprecation warning for a top-level compatibility shim."""
     if old_module in _LEGACY_SHIM_WARNED:
@@ -28,12 +30,19 @@ def warn_legacy_import_shim(
             f"This shim will be removed in melody-features {remove_in}."
         ),
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=stacklevel,
     )
 
 
 def suppress_common_melody_warnings() -> None:
-    """Suppress noisy warnings from pretty_midi, deprecated pkg_resources, and
+    """Install, process-wide, the filters :func:`quiet_melody_warnings` scopes.
+
+    The package no longer calls this (#42): importing melody_features leaves
+    the warning filters alone, and its batch entry points silence these
+    warnings only while they run. It is kept for callers who want the old
+    process-wide behaviour.
+
+    Suppress noisy warnings from pretty_midi, deprecated pkg_resources, and
     benign NumPy floating-point warnings triggered by expected degenerate
     inputs (e.g. single-note melodies, zero-variance intervals).
 
@@ -66,3 +75,27 @@ def suppress_common_melody_warnings() -> None:
             message=message,
             module=r"numpy(\..*)?",
         )
+
+
+def quiet_melody_warnings(func):
+    """Run ``func`` with the filters of :func:`suppress_common_melody_warnings`.
+
+    The filters are installed inside ``warnings.catch_warnings()``, so the
+    caller's filters are restored when ``func`` returns (#42).
+
+    Before Python 3.14, ``catch_warnings`` saves and restores the single
+    process-wide filter list, so it is not thread-safe: if these functions
+    run at the same time in several threads, one thread's exit can restore
+    filters while another is still running. Warning output may then be
+    noisier or quieter than expected; feature values are unaffected. Use
+    processes (``get_all_features(n_jobs=...)``) rather than threads, or call
+    :func:`suppress_common_melody_warnings` once before starting threads.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with warnings.catch_warnings():
+            suppress_common_melody_warnings()
+            return func(*args, **kwargs)
+
+    return wrapper
