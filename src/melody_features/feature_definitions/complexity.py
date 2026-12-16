@@ -314,7 +314,7 @@ def duration_accent_std(starts: list[float], ends: list[float], tau: float = 0.5
 @novel
 @complexity
 @pitch
-def tonal_entropy(pitches: list[int]) -> float:
+def tonal_entropy(pitches: list[int], durations: Optional[list[float]] = None) -> float:
     """Zeroth-order base-2 entropy of the 24-key Krumhansl-Schmuckler key correlation distribution.
     Normalizes the correlation values to a probability mass over all 24 major/minor keys, then computes Shannon entropy.
 
@@ -322,6 +322,10 @@ def tonal_entropy(pitches: list[int]) -> float:
     ----------
     pitches : list[int]
         List of MIDI pitch values
+    durations : list[float], optional
+        Note durations. Each pitch class is weighted by its total duration,
+        as in the key-finding behind ``key`` and ``mode`` (#56). Without
+        durations every note counts once. The pipeline passes them.
 
     Returns
     -------
@@ -329,7 +333,7 @@ def tonal_entropy(pitches: list[int]) -> float:
         Entropy in bits; `0.0` if all correlations are zero.
     """
     pitch_classes = [pitch % 12 for pitch in pitches]
-    correlations = compute_tonality_vector(pitch_classes)
+    correlations = compute_tonality_vector(pitch_classes, durations)
     weights = [abs(value) for _, value in correlations]
     return float(distribution_entropy(weights))
 

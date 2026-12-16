@@ -28,6 +28,7 @@ def invoke_feature(
             "phrase_gap": 1.5,
             "max_ngram_order": default_max_ngram_order,
             "fantastic_parity": False,
+            "partitura_parity": False,
         }
         for name, default in defaults.items():
             param = sig.parameters.get(name)
@@ -52,6 +53,9 @@ def invoke_feature(
         kwargs["tempo_changes"] = getattr(melody, "tempo_changes", [(0.0, melody.tempo)])
     if "total_duration" in sig.parameters:
         kwargs["total_duration"] = getattr(melody, "total_duration", None)
+    if "durations" in sig.parameters:
+        # Note durations, for features that weight key-finding by them (#56).
+        kwargs["durations"] = [end - start for start, end in zip(melody.starts, melody.ends)]
     if "channels" in sig.parameters:
         kwargs["channels"] = getattr(melody, "channels", [1] * len(melody.pitches))
     if "ppqn" in sig.parameters:

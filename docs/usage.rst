@@ -872,6 +872,19 @@ Phrase gap and max n-gram order for ``get_all_features`` are set on
 reference: :doc:`api/tokenizer`.
 
 
+Reproducing Partitura's tonal tension
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The tension-ribbon features (``tonal_tension``, ``mean_tensile_strain``,
+``std_tensile_strain``) are adapted from Partitura. Partitura 1.6.0 builds the
+key centre for tensile strain from the key signature, which for a minor key
+names its relative major, so A minor is measured against a C minor centre.
+By default melody-features builds the centre on the minor key's own tonic
+(#53). ``get_all_features(..., partitura_parity=True)``, also accepted by
+``get_tonality_features`` and the three features above, reproduces
+Partitura's values. Major keys, cloud diameter and cloud momentum are the
+same either way.
+
 MUST tokenization
 -----------------
 

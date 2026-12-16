@@ -111,7 +111,8 @@ def process_melody(args):
     ----------
     args : tuple
         Tuple containing (melody_data, corpus_stats, idyom_features, phrase_gap,
-        max_ngram_order, key_estimation[, fantastic_parity[, nan_for_undefined]])
+        max_ngram_order, key_estimation[, fantastic_parity[, nan_for_undefined
+        [, partitura_parity]]])
 
     Returns
     -------
@@ -127,7 +128,9 @@ def process_melody(args):
         melody_data, corpus_stats, _idyom_results_dict, phrase_gap, max_ngram_order,
         key_estimation, *options,
     ) = args
-    fantastic_parity, nan_for_undefined = tuple(options) + (False, False)[len(options):]
+    fantastic_parity, nan_for_undefined, partitura_parity = (
+        tuple(options) + (False, False, False)[len(options):]
+    )
     mel = Melody(melody_data)
 
     timings: Dict[str, float] = {category: 0.0 for category in TIMING_STAT_CATEGORIES}
@@ -153,7 +156,9 @@ def process_melody(args):
     timings["inter_onset_interval"] = rhythm_timings["inter_onset_interval"]
 
     start = time.time()
-    tonality_features = features_module.get_tonality_features(mel, key_estimation=key_estimation)
+    tonality_features = features_module.get_tonality_features(
+        mel, key_estimation=key_estimation, partitura_parity=partitura_parity
+    )
     timings["tonality"] = time.time() - start
 
     start = time.time()
@@ -225,6 +230,7 @@ def _melody_args(
     config: Config,
     fantastic_parity: bool = False,
     nan_for_undefined: bool = False,
+    partitura_parity: bool = False,
 ) -> tuple:
     """Arguments for :func:`process_melody` for one melody."""
     return (
@@ -236,6 +242,7 @@ def _melody_args(
         config.key_estimation,
         fantastic_parity,
         nan_for_undefined,
+        partitura_parity,
     )
 
 

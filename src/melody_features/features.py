@@ -648,7 +648,9 @@ def get_pitch_class_features(melody: Melody) -> Dict:
 # since this feature set is the result of a systematic review of toolboxes, we can't return it right now
 # but it's here and it works
 @novel
-def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
+def temperley_likelihood(
+    pitches: list[int], log: bool = False, durations: Optional[list[float]] = None
+) -> float:
     """
     The likelihood of a melody under David Temperley's Bayesian pitch model
     (http://davidtemperley.com/wp-content/uploads/2015/11/temperley-cs08.pdf).
@@ -668,6 +670,12 @@ def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
         If True, return the natural-log likelihood, which stays usable for
         long melodies. If False (default), return the probability itself,
         which underflows to 0.0 for long melodies.
+    durations : list[float], optional
+        Note durations, used to choose between the major and minor key
+        profile. Each pitch class is weighted by its total duration, as for
+        ``key`` and ``mode``, so the choice agrees with the ``mode`` column
+        (#56). Without durations every note counts once. The pipeline passes
+        them.
 
     Returns
     -------
@@ -693,7 +701,7 @@ def temperley_likelihood(pitches: list[int], log: bool = False) -> float:
     notes_ints = np.arange(0, 128, 1)
     key_profile = np.array(
         [0.184, 0.001, 0.155, 0.003, 0.191, 0.109, 0.005, 0.214, 0.001, 0.078, 0.004, 0.055]
-        if "major" in compute_tonality_vector([p % 12 for p in pitches])[0][0]
+        if "major" in compute_tonality_vector([p % 12 for p in pitches], durations)[0][0]
         else [0.192, 0.005, 0.149, 0.179, 0.002, 0.144, 0.002, 0.201, 0.038, 0.012, 0.053, 0.022]
     )
     key_profile = np.resize(key_profile, len(notes_ints))  # repeat by pitch class
@@ -1096,6 +1104,7 @@ def get_all_features(
     return_empty_dataframe: bool = False,
     scalars_only: bool = False,
     fantastic_parity: bool = False,
+    partitura_parity: bool = False,
 ) -> Optional["pd.DataFrame"]:
     """Calculate a multitude of features from across the computational melody analysis field.
     This function returns a pandas DataFrame with a row for every melody in the supplied input.
@@ -1180,6 +1189,12 @@ def get_all_features(
         for the full list. Corpus statistics are cached separately for this
         setting. If False (the default), FANTASTIC features follow the
         published definitions and none of this applies (default: False)
+    partitura_parity : bool
+        If True, tensile strain (``mean_tensile_strain``,
+        ``std_tensile_strain`` and ``tonal_tension``) reproduces Partitura
+        1.6.0, which builds a minor key's centre on the tonic of its relative
+        major. If False (the default), the centre is on the minor key's own
+        tonic (#53). Major keys are unaffected (default: False)
 
     Returns
     -------
@@ -1283,7 +1298,8 @@ def get_all_features(
     results, errors = _process_melodies(
         [
             (m["melody_num"], _melody_args(
-                m, corpus_stats, config, fantastic_parity, nan_for_undefined
+                m, corpus_stats, config, fantastic_parity, nan_for_undefined,
+                partitura_parity,
             ))
             for m in melody_data_list
         ],
