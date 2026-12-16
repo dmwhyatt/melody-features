@@ -31,7 +31,7 @@ Pearce (2018) reference corpus
 
    The licence terms for this corpus are still being confirmed with its
    author. The Essen files are redistributed under CC BY-SA 4.0. See the
-   ``NOTICE`` file for both.
+   ``THIRD_PARTY_NOTICES.md`` file for both.
 
 .. code-block:: python
 

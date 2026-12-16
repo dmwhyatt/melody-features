@@ -303,10 +303,13 @@ described in the [GitHub release notes](https://github.com/dmwhyatt/melody-featu
   noise, but only while they run (#42). The pre-1.4.0 module paths (for
   example `melody_features.narmour`) still work and now warn when a name is
   read from them, rather than all at once on import.
-- The package licence is declared as `MIT AND Apache-2.0 AND CC-BY-SA-4.0`
-  (the code adapted from Partitura is Apache-2.0, the Essen files CC BY-SA
-  4.0) and `NOTICE` is installed with it. `NOTICE` gives the Partitura files'
-  current paths and notes that the Pearce (2018) corpus licence is pending.
+- Licensing follows the usual layout: `LICENSE` (MIT) covers the package,
+  and `THIRD_PARTY_NOTICES.md` gives the source, copyright holder and licence
+  of each bundled part that keeps its own terms (the code adapted from
+  Partitura, Apache-2.0; the Essen files, CC BY-SA 4.0; the Pearce (2018)
+  corpus, licence pending), with the licence texts in `LICENSES/`. All of
+  them are installed with the package, whose licence is declared as
+  `MIT AND Apache-2.0 AND CC-BY-SA-4.0`.
 - The jSymbolic citation is McKay, Cumming & Fujinaga (2018), for jSymbolic 2.2.
 - Removed files left over from the Quarto feature table
   (`_quarto.yml`, `docs/quarto_table_build.py` and its no-op workflow); the

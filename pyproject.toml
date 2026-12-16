@@ -25,7 +25,7 @@ classifiers = [
     "Operating System :: POSIX :: Linux"
 ]
 license = "MIT AND Apache-2.0 AND CC-BY-SA-4.0"
-license-files = ["LICEN[CS]E*", "NOTICE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/*"]
 
 [project.optional-dependencies]
 dev = [

@@ -144,7 +144,7 @@ Melsim is **not** run as part of `get_all_features` — you choose which files, 
 
 The package ships with two example corpora:
 
-- A MIDI conversion of the Essen Folksong Collection (Eck, 2024; Schaffrath, 1995), redistributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) — see [License](#license) for more information.
+- A MIDI conversion of the Essen Folksong Collection (Eck, 2024; Schaffrath, 1995), redistributed under [CC BY-SA 4.0](LICENSES/CC-BY-SA-4.0.txt)                        — see [License](#license) for more information.
 - 903 Western traditional melodies used by Pearce for IDyOM pretraining (Pearce, 2018)
 
 By default, the 903-melody corpus is used as the reference corpus by `get_all_features`.
@@ -189,15 +189,15 @@ Details: [docs/contributing.rst](docs/contributing.rst). Add tests (see [tests/t
 
 ## License
 
-This project uses multiple licenses. Full attribution is in [NOTICE](NOTICE).
+This project uses multiple licenses. Full attribution is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 
 | Component                                                                                         | License                                                         | Details                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Package source code (default)                                                                     | [MIT](LICENSE-MIT)                                              | Copyright (c) 2025 David Mark Whyatt                                                                                                                                                           |
-| Code adapted from Partitura                                                                       | [Apache-2.0](LICENSE-APACHE)                                    | `algorithms/tonal_tension.py`, `algorithms/pitch_spelling.py`                                                                                                                                  |
-| Bundled Pearce (2018) MIDI (`src/melody_features/corpora/pearce_default_idyom/`)                  | Pending                                                         | Licence terms are being confirmed with the author; see [NOTICE](NOTICE)                                                                                                                        |
-| Bundled Essen Folksong Collection MIDI (`src/melody_features/corpora/essen_folksong_collection/`) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | From [Eck's MIDI conversion](https://www.kaggle.com/datasets/sebastianeck/essen-folksong-database-conversion-and-tokenization) of the Essen Folksong Collection (Schaffrath, 1995; Huron, ed.) |
+| Package source code (default)                                                                     | [MIT](LICENSE)                                                  | Copyright (c) 2025 David Mark Whyatt                                                                                                                                                           |
+| Code adapted from Partitura                                                                       | [Apache-2.0](LICENSES/Apache-2.0.txt)                           | `algorithms/tonal_tension.py`, `algorithms/pitch_spelling.py`                                                                                                                                  |
+| Bundled Pearce (2018) MIDI (`src/melody_features/corpora/pearce_default_idyom/`)                  | Pending                                                         | Licence terms are being confirmed with the author; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)                                                                                        |
+| Bundled Essen Folksong Collection MIDI (`src/melody_features/corpora/essen_folksong_collection/`) | [CC BY-SA 4.0](LICENSES/CC-BY-SA-4.0.txt)                        | From [Eck's MIDI conversion](https://www.kaggle.com/datasets/sebastianeck/essen-folksong-database-conversion-and-tokenization) of the Essen Folksong Collection (Schaffrath, 1995; Huron, ed.) |
 
 
 The Essen corpus remains under CC BY-SA 4.0 when redistributed or adapted: retain attribution and share alike. It is not covered by the MIT license that applies to the rest of the package.
