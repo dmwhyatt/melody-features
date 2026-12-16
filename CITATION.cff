@@ -9,7 +9,7 @@ authors:
   - family-names: Harrison
     given-names: Peter
 version: "1.4.0"
-date-released: "2026-11-18"
+date-released: "2026-12-16"
 license: MIT
 repository-code: "https://github.com/dmwhyatt/melody-features"
 url: "https://dmwhyatt.github.io/melody-features/"
